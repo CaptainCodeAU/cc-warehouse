@@ -429,7 +429,7 @@ build started. What to expect:
 
 - The first sweep after installing this change runs the full check (no record yet),
   as long as the nights before it. The nights after it are short.
-- A line `dirty-folder mark failed: ...` on stderr, and a `mark-failed` line in
+- A stderr line starting "ccw: dirty-folder mark failed:", and a `mark-failed` line in
   `logs/capture.jsonl`, mean the next post-sweep build runs the full check. Nothing is
   lost; it costs one long night.
 - The markers are small and are never removed. Nothing reads one older than the last
