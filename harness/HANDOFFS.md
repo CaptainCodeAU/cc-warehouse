@@ -28,6 +28,31 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-third handoff, 2026-11-29 (main session: doctor and alert wording, live capture plugin updated)
+
+- **#1659 and #1689, commit 1bdbe80.** `ccw doctor`'s desync FAIL line ends `; fix: ccw repair`
+  when every real problem is a missing generated file (`_desync_full`; `_desync` kept as the
+  4-value form the tests unpack). `ccw-freshness-check.py` quotes doctor's first blocking FAIL
+  line instead of "capture has been broken" (Gavin's ruling, 1 Oct 2026), parsed by doctor's
+  own column layout so a 12-column name ("archive root") reads right. Oracle tests failed
+  first (tr-run 20261129-1113-628e5cc9, 6 failed); full suite green in 4 shards
+  (20261129-1115-3e4d584c, and again at wrap-up, 20261129-1340-349b0128: 311 + 486 + 854 + 686
+  passed, 1 skipped). Frozen reinstall done; `direct_url.json` reads `"dir_info":{}`.
+- **The live cc-capture plugin was the 10 Oct copy** (a45a3784de87), so 4 plugin commits were
+  not running, among them A12's job logging and A02's sweep wording, whose records were closed
+  as live. Measured in an isolated `CLAUDE_CONFIG_DIR` (Claude Code 2.1.332): `claude plugin
+  update` keeps the old version folder and writes `.orphaned_at`; the docs (plugins/loading,
+  "Cleanup of previous versions") say Claude Code removes it 14 days later, with no setting to
+  stop it. Gavin, Q1 (v2): A (dotfiles-main and engage-main agreed): the old folder was copied
+  to `~/RETIRED/.claude/plugins/cache/cc-warehouse/cc-capture/a45a3784de87` (19 files, same
+  digest), then updated to 1bdbe80f030f. Proof in fresh engage sessions: SessionEnd capture ok;
+  a `--debug-file` start shows the SessionStart hook backgrounded with its 55 s timeout and
+  `ccw-hook.log` got its ok line 31 s later. Not explained: the first 2 starts after the update
+  logged no freshness line (#8850, closed with that caveat).
+- Closed #3345 and #3346 as stale: the retired `open-items` and `mods-api-drift` are gone from
+  this Mac and from `~/.claude/settings.json` (census, control hit).
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-second handoff, 2026-11-29 (main session: weekly verify that never ran, per-machine census, doc fixes)
 
 - The weekly ccw-archive job's live verify had never run: its wait loop's `pgrep -qf "bin/ccw sweep"` matched the job's own `sh -c` command, so it always looked busy. Fixed in the companion's plist (`[b]in/ccw sweep`, proved with 2 throwaway processes), job reloaded; the verify run by hand: "33979 folders checked, 0 problems", 62 min. Record #8718 closes when the 6 Dec run logs its own line.
