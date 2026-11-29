@@ -22,7 +22,22 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
-Nothing yet.
+- **The sweep-triggered build re-hashes only the folders a writer changed** (cc-warehouse
+  #8701). Measured 29 Nov 2026: the build's currency check re-read and sha256'd every
+  sub-agent JSONL and companion file in every folder, 301 to 848 ms a folder on a share
+  over Wi-Fi, 3 to 8 hours a night for ~34,000 folders. Now every writer of sub-agents,
+  companions, prompts or a title drops a marker at
+  `<archive>/_not-sessions/dirty-folders/<day>/`, and the post-sweep build does the deep
+  check only on marked folders. Every other folder still has its five files, source hash,
+  render options, renderer version, prompts and title checked (64 ms a folder measured).
+  Any doubt runs the full check on every head: no `archive-checked.json` yet (so the first
+  sweep after upgrading is a full one), a malformed marker or record, or a failed mark
+  logged to `capture.jsonl` as `mark-failed`. Markers are never deleted; a build records
+  the time it started, and a mark counts while it is newer than that minus one day.
+  `ccw build`, `ccw archive` and capture keep the full check.
+- `ccw sweep --dry-run` counts sub-agents apart: "N would be stored, M sub-agent(s) to
+  check". They never get a catalog row, so they used to read as sessions to store (6,828
+  "would be stored" against 143 stored on 29 Nov).
 
 ### 0.1.5 - 2026-11-28
 

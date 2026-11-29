@@ -21,7 +21,7 @@ being duplicated here.
 import json
 from pathlib import Path
 
-from cc_warehouse import capture, catalog, doctor, notify
+from cc_warehouse import archive, capture, catalog, doctor, notify
 from cc_warehouse.config import Config
 from conftest import (
     basic_session,
@@ -171,7 +171,13 @@ def test_archive_companions_produces_the_identical_tree_to_the_inline_path(
         for path in sorted(root.rglob("*")):
             # The root marker (ticket 44a) is not part of the session tree, and
             # its informational `created` differs between the two roots.
-            if path.is_file() and path.relative_to(root) != Path(MARKER_NAME):
+            # Dirty-folder markers (#8701) carry the time they were made, for
+            # the same reason: bookkeeping, not part of the session tree.
+            marks = Path(archive.NOT_SESSIONS_LABEL) / archive.DIRTY_DIR
+            relative = path.relative_to(root)
+            if relative.is_relative_to(marks):
+                continue
+            if path.is_file() and relative != Path(MARKER_NAME):
                 out[str(path.relative_to(root))] = path.read_bytes()
         assert out, f"fixture precondition: nothing archived under {root}"
         return out

@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -450,6 +450,8 @@ def write_subagent(
             directory / _ORPHAN_NOTE,
             json.dumps(note, sort_keys=True, indent=2).encode("utf-8") + b"\n",
         )
+    if parent is not None and (wrote or replaced):
+        mark_dirty(parent)
     return SubagentResult(
         directory, jsonl, orphaned, replaced,
         refused_smaller=refused_smaller, refused_equal_size=refused_equal_size,
@@ -560,7 +562,10 @@ def write_companion_file(
     bytes is refused rather than overwritten (R5). The caller records the
     refusal; this returns it.
     """
-    return _write_one(session_dir / name, relative, data)
+    outcome = _write_one(session_dir / name, relative, data)
+    if outcome == "wrote":
+        mark_dirty(session_dir)
+    return outcome
 
 
 def _write_one(destination_dir: Path, relative: Path, data: bytes) -> str:
@@ -637,7 +642,10 @@ def copy_companion_dir(session_dir: Path, name: str, source_dir: Path) -> Sideca
     """
     if name not in COMPANION_MANIFEST_KEYS:
         raise ValueError(f"not a known companion directory: {name!r}")
-    return _mirror_tree(session_dir / name, source_dir)
+    copied = _mirror_tree(session_dir / name, source_dir)
+    if copied.written:
+        mark_dirty(session_dir)  # once per directory, not once per file
+    return copied
 
 
 def companion_records(session_dir: Path, name: str) -> list[dict[str, object]]:
@@ -1213,7 +1221,10 @@ def write_prompts(session_dir: Path, data: bytes) -> bool:
     allowed to be wrong and fixed later, exactly as the ticket's own design
     notes state.
     """
-    return store.write_if_changed(session_dir / PROMPTS_FILE, data)
+    wrote = store.write_if_changed(session_dir / PROMPTS_FILE, data)
+    if wrote:
+        mark_dirty(session_dir)
+    return wrote
 
 
 def write_custom_title(session_dir: Path, data: bytes) -> bool:
@@ -1226,7 +1237,10 @@ def write_custom_title(session_dir: Path, data: bytes) -> bool:
     level, the same layout `manifest.json`/`sidecars.json`/`prompts.jsonl`
     already use - it is one small file per session, never a subfolder.
     """
-    return store.write_if_changed(session_dir / CUSTOM_TITLE_FILE, data)
+    wrote = store.write_if_changed(session_dir / CUSTOM_TITLE_FILE, data)
+    if wrote:
+        mark_dirty(session_dir)
+    return wrote
 
 
 MEMORY_LATEST_DIR = "_memory"
@@ -1469,7 +1483,7 @@ def pages_are_current(
 
 
 def folder_is_current(
-    directory: Path, source_hash: str, options: render.RenderOptions
+    directory: Path, source_hash: str, options: render.RenderOptions, *, deep: bool = True
 ) -> bool:
     """True when `directory`'s five files already reflect this exact payload,
     these render options and this renderer version - so rebuilding them would
@@ -1485,10 +1499,25 @@ def folder_is_current(
     would be undetectable by `ccw archive --verify` - the exact "most
     dangerous kind of green" `subagent_records`' own docstring warns about.
     ANY DOUBT RETURNS FALSE, same rule as the shared core.
+
+    `deep=False` (cc-warehouse #8701) skips ONLY the sub-agent and companion
+    re-hash, for a folder no writer has marked since the last recorded check
+    (`dirty_folders`). Everything else still holds: the five files, the
+    transcript's source hash, the options, the renderer version, prompts and
+    title, and the listing keys must be present. Only the post-sweep build asks
+    for it; `ccw build`, `ccw archive` and capture keep the full check.
     """
     manifest = _current_manifest(directory, source_hash, options)
     if manifest is None:
         return False
+    if not deep:
+        listing_keys = (*COMPANION_MANIFEST_KEYS.values(), "subagents")
+        if not all(isinstance(manifest.get(key), list) for key in listing_keys):
+            return False
+        return (
+            manifest.get("prompts") == prompts_record(directory)
+            and manifest.get("custom_title") == custom_title_record(directory)
+        )
     # Ticket 38 adds two more of the same shape, for the same reason: a tool
     # result copied in AFTER the last render would never reach the manifest, and
     # its later deletion would then be undetectable forever. Old folders have
@@ -2746,6 +2775,180 @@ def archive_owed(warehouse_root: Path) -> bool:
     except (OSError, ValueError):
         return True
     return last is not None and last > built
+
+
+# ---------------------------------------------------------------------------
+# Dirty folders: which folders the post-sweep build must re-hash
+# ---------------------------------------------------------------------------
+#
+# THE COST THIS CLOSES (cc-warehouse #8701, measured 29 Nov 2026). After a
+# sweep that stored anything, the build ran `folder_is_current` on every head,
+# and that re-read and sha256'd every sub-agent JSONL and companion file in
+# every folder only to prove nothing had changed: 301 to 848 ms a folder on the
+# share over Wi-Fi, 3 to 8 hours a night. Now each writer of those contents
+# marks its folder, and the post-sweep build re-hashes only marked folders
+# (Gavin, cc-warehouse a07bfcf0 Q1: A; DESIGN section 15, 29 Nov 2026).
+#
+# NOTHING IS DELETED (R4). A build records the time it STARTED; a marker counts
+# while it is newer than the last recorded check minus DIRTY_MARGIN. A mark
+# made while a build runs is newer than that build's start, so it survives it.
+# The markers live in the archive, not the warehouse folder, so every writer
+# on every machine marks the same place with no plumbing, and one folder per
+# day keeps the build's read to the last few days.
+#
+# ANY DOUBT IS THE FULL CHECK (R5): no recorded check, an unreadable or
+# malformed marker or record, or a failed mark logged since the last check.
+
+DIRTY_DIR = "dirty-folders"
+CHECKED_FILE = "archive-checked.json"
+DIRTY_MARGIN = timedelta(days=1)
+MARK_FAILED = "mark-failed"
+
+# The writers that add or change what `folder_is_current`'s deep half re-hashes
+# (sub-agents, companions, prompts, title). Each marks its folder when it
+# wrote. Fenced by tests/test_dirty_folders.py: every public `write_*` and
+# `copy_*` here is in exactly one of these two sets.
+FOLDER_CONTENT_WRITERS = frozenset({
+    "write_subagent",
+    "write_companion_file",
+    "copy_companion_dir",
+    "write_prompts",
+    "write_custom_title",
+})
+NOT_FOLDER_CONTENT_WRITERS = frozenset({
+    # Not checked by the deep half, or outside any head's folder, or the
+    # render itself (which is what makes a folder current).
+    "write_sidecar_notice",
+    "write_stranded_sidecars",
+    "write_stranded_file_history",
+    "write_source",
+    "write_not_a_session",
+    "write_history_snapshot",
+    "write_session_file",
+    "write_session_folder",
+    "write_project_files",
+    "write_project_file",
+})
+
+_MARK_FAILURES: list[str] = []
+
+
+def _archive_root_of(directory: Path) -> Path | None:
+    """The archive root `directory` sits in: a root proven in this process,
+    else the nearest ancestor holding the root marker, else None."""
+    proven = [root for root in _PROVEN if root in directory.parents]
+    if proven:
+        return max(proven, key=lambda root: len(root.parts))
+    for ancestor in directory.parents:
+        if (ancestor / ROOT_MARKER).is_file():
+            return ancestor
+    return None
+
+
+def _marker_path(archive_root: Path, relative: str, at: datetime) -> Path:
+    name = f"{store.sha256_hex(relative.encode('utf-8'))[:16]}.json"
+    return archive_root / NOT_SESSIONS_LABEL / DIRTY_DIR / at.strftime("%Y-%m-%d") / name
+
+
+def mark_dirty(session_dir: Path) -> None:
+    """Record that `session_dir`'s contents changed since its last render.
+
+    Never raises: the write it follows has already happened, and failing that
+    item now would report a written file as lost. A failed mark is kept for
+    `take_mark_failures`, which the CLI logs to capture.jsonl, and a logged
+    failure makes the next post-sweep build run the full check (F7, R5)."""
+    try:
+        root = _archive_root_of(session_dir)
+        if root is None:
+            return  # not inside an archive: no build would ever read the mark
+        relative = session_dir.relative_to(root).as_posix()
+        at = datetime.now(UTC)
+        target = _marker_path(root, relative, at)
+        make_folder(root, target.parent)
+        record = {"folder": relative, "at": at.isoformat()}
+        store.atomic_write(target, (json.dumps(record, sort_keys=True) + "\n").encode())
+    except (OSError, ValueError) as exc:
+        _MARK_FAILURES.append(f"{session_dir}: {type(exc).__name__}: {exc}")
+
+
+def take_mark_failures() -> list[str]:
+    """The marks that failed in this process since the last call, emptied."""
+    taken = list(_MARK_FAILURES)
+    _MARK_FAILURES.clear()
+    return taken
+
+
+def mark_checked(warehouse_root: Path, through: datetime) -> None:
+    """Record a post-sweep build that checked every head and started at `through`."""
+    payload = json.dumps({"through": through.isoformat()}) + "\n"
+    store.atomic_write(warehouse_root / CHECKED_FILE, payload.encode())
+
+
+def _mark_failed_since(warehouse_root: Path, since: datetime) -> bool:
+    """True when capture.jsonl logs a failed mark at or after `since`, or
+    cannot be read (doubt). An absent log has logged nothing."""
+    try:
+        text = (warehouse_root / "logs" / "capture.jsonl").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    for line in text.splitlines():
+        if MARK_FAILED not in line:
+            continue
+        try:
+            loaded: object = json.loads(line)
+            record = cast(dict[str, object], loaded)
+            if record.get("status") != MARK_FAILED:
+                continue
+            at = datetime.fromisoformat(str(record.get("at")))
+        except (ValueError, TypeError, AttributeError):
+            return True
+        if at >= since:
+            return True
+    return False
+
+
+def dirty_folders(warehouse_root: Path, archive_root: Path) -> frozenset[str] | None:
+    """The folders (relative to `archive_root`, POSIX form) whose contents a
+    writer changed since the last recorded check, or None for "run the full
+    check on every head" whenever the answer cannot be proved."""
+    try:
+        through = _stamp(warehouse_root / CHECKED_FILE, "through")
+    except (OSError, ValueError):
+        return None
+    if through is None or through.tzinfo is None:
+        return None
+    since = through - DIRTY_MARGIN
+    if _mark_failed_since(warehouse_root, since):
+        return None
+    base = archive_root / NOT_SESSIONS_LABEL / DIRTY_DIR
+    folders: set[str] = set()
+    try:
+        if not base.is_dir():
+            return frozenset()
+        for day in sorted(base.iterdir()):
+            if not day.is_dir():
+                continue
+            day_start = datetime.strptime(day.name, "%Y-%m-%d").replace(tzinfo=UTC)
+            if day_start + timedelta(days=1) < since:
+                continue
+            for marker in sorted(day.iterdir()):
+                if marker.suffix != ".json":
+                    continue  # a temp name left by an interrupted write
+                loaded: object = json.loads(marker.read_bytes())
+                if not isinstance(loaded, dict):
+                    return None
+                record = cast(dict[str, object], loaded)
+                folder = record.get("folder")
+                at = datetime.fromisoformat(str(record.get("at")))
+                if not isinstance(folder, str) or at.tzinfo is None:
+                    return None
+                if at >= since:
+                    folders.add(folder)
+    except (OSError, ValueError, TypeError):
+        return None
+    return frozenset(folders)
 
 
 # The heartbeat's name at the archive root (Network_Plan close.md item 6). A

@@ -669,7 +669,20 @@ def _head_is_current(
         checked = True
     folder = _archive_dir_for(config, head)
     if folder is not None:
-        if not archive.folder_is_current(folder, head.hash, options):
+        deep = True
+        recheck = _RECHECK_ONLY.value
+        if recheck is not None and config.archive_root is not None:
+            try:
+                relative = folder.relative_to(config.archive_root).as_posix()
+            except ValueError:
+                relative = None
+            deep = relative is None or relative in recheck
+        current = (
+            archive.folder_is_current(folder, head.hash, options)
+            if deep
+            else archive.folder_is_current(folder, head.hash, options, deep=False)
+        )
+        if not current:
             return False
         # folder_is_current checks the five GENERATED_NAMES files but never
         # the JSONL beside them; ccw build (no flags) has always happened to
@@ -683,12 +696,28 @@ def _head_is_current(
     return checked
 
 
+@dataclass
+class _Recheck:
+    """The folders this build re-hashes (cc-warehouse #8701); None is all of
+    them. Module state rather than a parameter threaded through every layer,
+    because the per-head check runs in `parallel`'s worker threads, which a
+    ContextVar would not reach (it would read the default, which is the safe
+    full check, and silently undo the fix). Set only under the build lock, and
+    always reset, so one build cannot leak it into the next."""
+
+    value: frozenset[str] | None = None
+
+
+_RECHECK_ONLY = _Recheck()
+
+
 def build(
     config: Config,
     *,
     rebuild: bool = False,
     include_hidden: bool = False,
     root_guard: "archive.RootGuard | None" = None,
+    recheck_only: frozenset[str] | None = None,
 ) -> BatchReport:
     """Project the catalog head sessions; --rebuild regenerates every file.
 
@@ -719,6 +748,11 @@ def build(
     after it. A root that never comes back stops the build with one outcome
     and, like any incomplete build, prunes nothing. `ccw build` itself passes
     none and behaves exactly as before.
+
+    `recheck_only` (cc-warehouse #8701) is passed by the sweep-triggered build
+    only, from `archive.dirty_folders`: a folder outside the set gets
+    `folder_is_current(deep=False)`, which skips the sub-agent and companion
+    re-hash and nothing else. None, the default, is the full check everywhere.
     """
     root = config.root
     projections = root / "projections"
@@ -734,6 +768,7 @@ def build(
         return BatchReport(
             (ItemOutcome(_LOCK_HELD_ITEM, BUILD_LOCK_HELD, "build lock held by a live holder"),)
         )
+    _RECHECK_ONLY.value = recheck_only
     try:
         conn = catalog.open_catalog(root)
         try:
@@ -749,6 +784,7 @@ def build(
         finally:
             conn.close()
     finally:
+        _RECHECK_ONLY.value = None
         store.release_lock(root, _BUILD_LOCK)
 
 

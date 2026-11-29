@@ -134,6 +134,16 @@ here into their own ticket when they are taken up.
 
 ## Known defects and debts
 
+- **28.30  OPEN 2026-11-29 (cc-warehouse #8701). The sweep's sub-agent pass reads
+  every archived sub-agent back from the share, every night.** Sub-agents never get a
+  catalog row (ticket 21a), so ticket 31.3's hash pre-filter never skips them, and
+  `archive.write_subagent` reads each archived JSONL back to compare (ticket 37 left this
+  follow-up open). Measured 29 Nov 2026: 6,763 sub-agent transcripts across 4 Claude homes,
+  5.9 GB, read back at 5.8 MB/s over Wi-Fi, about 17 minutes a night plus one parent-folder
+  lookup each. Kept out of #8701's fix on purpose (the starter's scope, condition 5). The
+  shape: a local set of sub-agent payload hashes already archived, kept beside the catalog,
+  so an unchanged one is skipped before it is read. The dry run now counts them apart
+  ("N sub-agent(s) to check") instead of as "would be stored".
 - **28.29  FIXED 2026-10-01 (W-20261001-A56), INSTALLED AND APPLIED THE SAME NIGHT
   (see the deploy note at the end of this entry). Uuid-less sessions were written to
   one folder and read from another.**

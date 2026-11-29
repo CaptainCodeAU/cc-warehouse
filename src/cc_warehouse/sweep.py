@@ -1370,6 +1370,11 @@ def cataloged_hashes_readonly(root: Path) -> frozenset[str]:
     return frozenset(cast(str, row[0]) for row in rows)
 
 
+# A dry-run outcome: a sub-agent the real sweep would compare with its
+# archived copy. Kept apart from `would-store`, which it is not (#8701).
+WOULD_CHECK_SUBAGENT = "would-check-subagent"
+
+
 def plan(
     config: Config,
     source: Path | None = None,
@@ -1402,13 +1407,23 @@ def plan(
     )
     already = cataloged_hashes_readonly(config.root)
     wanted = [p for p in transcripts if _in_window(p, window)]
+    from cc_warehouse import archive
+
     for path in wanted:
         try:
-            digest = store.sha256_hex(path.read_bytes())
+            data = path.read_bytes()
         except OSError as exc:
             outcomes.append(ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}"))
             continue
-        action = "would-skip" if digest in already else "would-store"
+        digest = store.sha256_hex(data)
+        if digest in already:
+            action = "would-skip"
+        elif archive.is_subagent(data):
+            # No catalog row ever, so never "known": the real sweep compares it
+            # with its archived copy and reports it unchanged (#8701).
+            action = WOULD_CHECK_SUBAGENT
+        else:
+            action = "would-store"
         outcomes.append(ItemOutcome(path.name, action, str(path)))
     outcomes.extend(_plan_sidecars(config, walk_root, wanted))
     outcomes.extend(_plan_history(config, walk_root))

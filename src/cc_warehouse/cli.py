@@ -801,9 +801,14 @@ def _run_sweep(args: Sequence[str]) -> int:
                 if outcome.action.startswith("would-"):
                     print(f"  {outcome.action}: {outcome.item}")
             would_store = sum(1 for o in planned.outcomes if o.action == "would-store")
+            # Sub-agents never get a catalog row, so they are never "known":
+            # counted apart, they no longer read as sessions to store (#8701).
+            subagents = sum(
+                1 for o in planned.outcomes if o.action == sweep.WOULD_CHECK_SUBAGENT
+            )
             print(
                 f"sweep --dry-run: {len(planned.outcomes)} items, "
-                f"{would_store} would be stored, 0 written"
+                f"{would_store} would be stored, {subagents} sub-agent(s) to check, 0 written"
             )
         return 1 if failures else 0
     started = time.monotonic()
@@ -905,8 +910,19 @@ def _sweep_body(
     unfiled: int | None = None
     if not lost and (stored or archived_sidecars or owed):
         build_started = datetime.now(UTC)
+        # cc-warehouse #8701: re-hash only the folders a writer marked since the
+        # last recorded check. Failed marks from this run are logged FIRST, so
+        # `dirty_folders` sees them and answers None (the full check).
+        _log_mark_failures(config)
+        recheck = (
+            archive.dirty_folders(config.root, config.archive_root)
+            if config.archive_root is not None
+            else None
+        )
         build_report = build.build(
-            config, root_guard=archive.RootGuard(config, "sweep-triggered build")
+            config,
+            root_guard=archive.RootGuard(config, "sweep-triggered build"),
+            recheck_only=recheck,
         )
         build_failures = build_report.failures
         for outcome in build_failures:
@@ -939,6 +955,12 @@ def _sweep_body(
             except OSError as exc:
                 # Not fatal: the next sweep builds once more than it needs to.
                 print(f"sweep: {archive.BUILT_FILE}: not recorded: {exc}", file=sys.stderr)
+            try:
+                # The build's START, so a mark made while it ran stays newer.
+                archive.mark_checked(config.root, build_started)
+            except OSError as exc:
+                # Not fatal: the next build runs the full check on every head.
+                print(f"sweep: {archive.CHECKED_FILE}: not recorded: {exc}", file=sys.stderr)
     # TICKET 44b, and LAST for a reason: the two corpus-wide coverage figures
     # `ccw doctor` used to walk the whole archive for at every SessionStart are
     # measured here, once per sweep, AFTER the build above has rendered the
@@ -3351,8 +3373,46 @@ def _verb_help_if_asked(verb: str, args: Sequence[str]) -> str | None:
     return _verb_help(verb, specific, content=content)
 
 
+def _log_mark_failures(config: Config | None = None) -> None:
+    """Log every failed dirty-folder mark of this process to capture.jsonl
+    (cc-warehouse #8701, F7). A logged one makes the next post-sweep build run
+    the full check, so a lost mark costs time, never a stale manifest."""
+    failures = archive.take_mark_failures()
+    if not failures:
+        return
+    if config is None:
+        try:
+            config = load_config()
+        except Exception as exc:  # noqa: BLE001 - the one place left to say it
+            for failure in failures:
+                print(f"ccw: dirty-folder mark failed, not logged ({exc}): {failure}",
+                      file=sys.stderr)
+            return
+    for failure in failures:
+        print(f"ccw: dirty-folder mark failed: {failure}", file=sys.stderr)
+        notify.append_log(
+            config,
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "status": archive.MARK_FAILED,
+                "session": None,
+                "project": None,
+                "message": f"dirty-folder mark failed: {failure}",
+                "elapsed_ms": None,
+            },
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch one ccw invocation; returns the process exit code."""
+    try:
+        return _dispatch(argv)
+    finally:
+        _log_mark_failures()
+
+
+def _dispatch(argv: Sequence[str] | None = None) -> int:
+    """The body of `main`: one verb, chosen from `argv`."""
     args = list(argv) if argv is not None else sys.argv[1:]
     verb = args[0] if args else None
     if verb is None:

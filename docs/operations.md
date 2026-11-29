@@ -418,6 +418,24 @@ launchctl kickstart gui/$(id -u)/com.captaincodeau.ccw-repair
 Pinned by `tests/test_writers_keep_evidence.py`, `tests/test_repair_refuses_unexplained.py`
 and `tests/test_repair_sendback.py`.
 
+## Dirty-folder markers and the post-sweep build (2026-11-29)
+
+After a sweep that stored or copied anything, `ccw sweep` builds. That build re-hashes a
+folder's sub-agents and companion files only when a marker names the folder:
+`<archive>/_not-sessions/dirty-folders/<YYYY-MM-DD>/<id>.json`, written by every
+writer of those contents (hook and sweep alike, on any machine). The check it records is
+`archive-checked.json` in the warehouse folder, holding the time the last post-sweep
+build started. What to expect:
+
+- The first sweep after installing this change runs the full check (no record yet),
+  as long as the nights before it. The nights after it are short.
+- A line `dirty-folder mark failed: ...` on stderr, and a `mark-failed` line in
+  `logs/capture.jsonl`, mean the next post-sweep build runs the full check. Nothing is
+  lost; it costs one long night.
+- The markers are small and are never removed. Nothing reads one older than the last
+  check minus a day.
+- `ccw build` and `ccw archive --to ... --verify` by hand still check and hash everything.
+
 ## "share away": a share mounted only for the sweep (2026-11-28)
 
 On a machine whose `archive_root` is a share mounted only while its sweep runs

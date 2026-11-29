@@ -2237,6 +2237,44 @@ named a temp file `.<name>.<rand>.tmp`, so a target named `_index.md` got
 `._index.md...`, a name Samba on the archive share refuses (it keeps `._` for
 macOS metadata). A name starting with `_` now gets `.ccw` in front.
 
+### 2026-11-29 - the post-sweep build re-hashes only folders a writer marked
+
+Ruling: Gavin, cc-warehouse a07bfcf0 Q1: A ("Dig now: a job session finds out whether
+the import rewrites complete folders, and fixes it if so"), with the starter
+cc-warehouse-main's 5 conditions. Record: cc-warehouse #8701.
+
+Measured (29 Nov 2026, read-only, on the real share over Wi-Fi): `folder_is_current`
+cost 301 ms a folder (38 sampled) and 848 ms (77 sampled, profiled); 57% was
+`kept_subagent_records` re-reading and hashing every sub-agent JSONL, 33% was
+`companion_records` re-reading every companion file. The post-sweep build ran it on all
+~34,000 heads: 3 to 8 hours of a night. Nights with nothing stored skip the build and
+took 4 h 12 min to 4 h 19 min; nights that built took 8 h 48 min and 11 h 50 min.
+
+Decision:
+1. Each writer that adds or changes what the deep check re-hashes (`write_subagent`,
+   `write_companion_file`, `copy_companion_dir`, `write_prompts`, `write_custom_title`)
+   marks its folder in `<archive>/_not-sessions/dirty-folders/<day>/`. A fence test
+   fails when a new public `write_*`/`copy_*` in archive.py is not classified.
+2. The sweep-triggered build passes `archive.dirty_folders` to `build.build`; an
+   unmarked folder gets `folder_is_current(deep=False)`, which skips only the sub-agent
+   and companion re-hash. The source hash, options, renderer version, five files,
+   prompts and title are still checked.
+3. R4 holds: no marker is ever deleted. The build records its START time in
+   `archive-checked.json`; a marker counts while newer than that minus one day, so a
+   hook mark made during a build survives it.
+4. R5 holds: no record, a malformed marker or record, or a `mark-failed` line in
+   capture.jsonl since the last check gives None, the full check on every head. A failed
+   mark never fails the write it follows; it is logged (F7).
+5. Markers live in the archive, not the warehouse folder, so every machine's writers
+   mark the same place with no plumbing.
+
+Rejected: a local hash cache keyed on path, size and mtime (it trusts stat to say the
+bytes are unchanged, F1's ground); a list cleared after each build (a race with the hook,
+and a delete under R4). Left open: the sweep's own sub-agent read-back (backlog 28.30).
+Known limit: a writer older than this change (a box still on 0.1.5) writing into a
+folder another machine builds leaves no mark; the weekly `ccw archive --verify` and any
+hand-run `ccw build` still check everything.
+
 ## 16. Version cut (from BRAINSTORM, restated as the build order)
 
 v1: store + catalog + registry, hook + sweep, 4-file render, notify (+webhooks),

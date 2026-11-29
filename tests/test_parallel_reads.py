@@ -203,6 +203,10 @@ def _scenario(config: Config, base: Path) -> dict[str, object]:
     # The root marker records when and where it was made, so it differs between
     # any two sandboxes; nothing this change touches writes it.
     del tree[archive.ROOT_MARKER]
+    # Dirty-folder markers (#8701) carry the time they were made, so two runs
+    # never match byte for byte; they are bookkeeping, not archive content.
+    marks = f"{archive.NOT_SESSIONS_LABEL}/{archive.DIRTY_DIR}/"
+    tree = {key: value for key, value in tree.items() if not key.startswith(marks)}
     seen["tree"] = tree
     if config.keep_projections:
         seen["projections"] = tree_snapshot(config.root / "projections")
