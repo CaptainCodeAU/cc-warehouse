@@ -28,6 +28,16 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-first handoff, 2026-11-29 (job session cc-warehouse-main-sweep-wifi: the nightly sweep's lost hours on Wi-Fi)
+
+- Cause measured read-only on the real share: the post-sweep build's `folder_is_current` cost 301 ms a folder (38 sampled) and 848 ms (77 sampled, cProfile), 57% re-hashing sub-agent JSONL (5.9 GB in all) and 33% re-hashing companion files (~49k), on ~34k heads: 3 to 8 h a night. Nights with nothing stored skip the build: 4 h 12 min and 4 h 19 min; nights that built: 8 h 48 min and 11 h 50 min.
+- The dry run's "6828 would be stored" against 143 stored: 6,763 sub-agent transcripts (no catalog row ever) counted as would-store. It now counts them apart.
+- Fix 7268123 (Gavin, cc-warehouse a07bfcf0 Q1: A, with cc-warehouse-main's 5 conditions): writers mark changed folders under `<archive>/_not-sessions/dirty-folders/`; the post-sweep build re-hashes only marked folders; any doubt is the full check; nothing deleted. DESIGN section 15, 29 Nov. Installed frozen 6:22 PM.
+- Evidence: tests/test_dirty_folders.py (27 tests, red first: 26 failed before the code); full suite 4 shards on the 3090: 311 + 486 + 848 + 686 = 2,331 passed, 1 skipped.
+- Backlog 28.30 (the sweep's own sub-agent read-back, ~17 min a night) and records #8759, #8760, #8762 filed.
+
+Next: see the captain's log (`engage-go handoff`).
+
 ### Seventieth handoff, 2026-11-28 to 29 (main session: ccw 0.1.5 for every machine, scheduled jobs kept awake, catalog copy)
 
 - Every scheduled job runs under `caffeinate` (the Mac had slept 149 times during one sweep). A false desync alarm mid-sweep was fixed (fc431f9).
