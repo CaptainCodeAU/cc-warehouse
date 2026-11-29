@@ -28,6 +28,15 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-second handoff, 2026-11-29 (main session: weekly verify that never ran, per-machine census, doc fixes)
+
+- The weekly ccw-archive job's live verify had never run: its wait loop's `pgrep -qf "bin/ccw sweep"` matched the job's own `sh -c` command, so it always looked busy. Fixed in the companion's plist (`[b]in/ccw sweep`, proved with 2 throwaway processes), job reloaded; the verify run by hand: "33979 folders checked, 0 problems", 62 min. Record #8718 closes when the 6 Dec run logs its own line.
+- Timed with Network_Plan on the share over Wi-Fi (fonzmini's cable out): `ccw sweep --dry-run` 850 s; the share wrote 256 MB at ~8 MB/s and ~19 small files a second. That measurement led to the job in the seventy-first entry.
+- Census of Claude Code sessions per machine, read-only (companion workbench/pages/2026-11-29/sessions-per-machine.html): source folders 34,260 sessions, archive 38,074. codebox's share folder checked through Network_Plan's read-only view shares (FS D-019): 40 of 40 indexed sessions present, each with a non-empty transcript.
+- Docs 5c2f9b2: one `## Unreleased` heading in CHANGELOG.md, CLAUDE.md's memory line, /wrap-up no longer reads OPENING-PROMPT.md (test added), two 28 Nov DESIGN entries moved into section 15 with no line changed. Full suite 4 shards on the 3090: 311 + 486 + 848 + 686 = 2,331 passed, 1 skipped.
+
+Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-first handoff, 2026-11-29 (job session cc-warehouse-main-sweep-wifi: the nightly sweep's lost hours on Wi-Fi)
 
 - Cause measured read-only on the real share: the post-sweep build's `folder_is_current` cost 301 ms a folder (38 sampled) and 848 ms (77 sampled, cProfile), 57% re-hashing sub-agent JSONL (5.9 GB in all) and 33% re-hashing companion files (~49k), on ~34k heads: 3 to 8 h a night. Nights with nothing stored skip the build: 4 h 12 min and 4 h 19 min; nights that built: 8 h 48 min and 11 h 50 min.
