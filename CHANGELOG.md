@@ -23,11 +23,12 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 ## Unreleased
 
 - **`ccw doctor`'s desync FAIL line names its fix when re-rendering is the whole fix**
-  (#1659, W-20260929-A191). When every real problem in the sampled folders is a missing
+  (#1659, W-20260929-A191, closed 29 Nov 2026). When every real problem in the sampled folders is a missing
   generated file (a killed sweep or render), the line ends `; fix: ccw repair`. A hash,
   manifest or name problem keeps today's wording. The line's start is unchanged.
 - **The cc-capture freshness alert names the failing doctor check** (#1689,
-  W-20261001-A60; ruling, Gavin, 1 Oct 2026). It quotes doctor's first blocking FAIL line
+  W-20261001-A60, closed 29 Nov 2026; ruling, Gavin, 1 Oct 2026). Live from the cc-capture
+  plugin update of 29 Nov (1bdbe80f030f). It quotes doctor's first blocking FAIL line
   (`overdue: 8 uncaptured ...`) instead of saying "capture has been broken", which misled
   when the failing check was not capture. A doctor that printed no FAIL line keeps the old
   wording.
