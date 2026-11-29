@@ -28,6 +28,16 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventieth handoff, 2026-11-28 to 29 (main session: ccw 0.1.5 for every machine, scheduled jobs kept awake, catalog copy)
+
+- Every scheduled job runs under `caffeinate` (the Mac had slept 149 times during one sweep). A false desync alarm mid-sweep was fixed (fc431f9).
+- 4 job sessions (sweep side 3f53551, share away 35868c8, box docs f9261a1, red team R1 to R30), each tested on the 3090 and reviewed by a sub-agent; released as ccw 0.1.5 (tag v0.1.5, 9ecc4a0) and reinstalled frozen on this machine.
+- Nightly catalog copy to the share added. Its first scheduled run failed: under launchd macOS refuses `/bin/cp` and `touch` on the share, while ccw's own Python is allowed (measured with `launchctl submit` probe jobs). The copy now runs in ccw's Python, and a failure adds a record (tested under launchd). docs/operations.md updated.
+- RELEASING.md step 7 and a wrap-up check: each release is rolled out to every machine through the machine installer's pinned version (c1914aa, aa9fb55).
+- Gates at close: ruff clean, pyright 0 errors, the suite in 4 shards on the 3090: 362 + 569 + 718 + 655 = 2,304 passed, 1 skipped.
+
+Next: see the captain's log (`engage-go handoff`).
+
 ### Sixty-ninth handoff, 2026-11-28 (job session: "share away" in ccw doctor)
 
 Session cc-warehouse-main-share-away 546edfc3, a job of cc-warehouse-main, 7:46 PM to about 9:40 PM. Next: see the captain's log (`engage-go handoff`).
