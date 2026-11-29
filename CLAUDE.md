@@ -791,6 +791,7 @@ but had never made it here at all). Nothing was lost; the detail lives at:
 
 `/refresh` (in `.claude/commands/`) is the currency sweep; `/architecture` owns the review
 board and is outside `/refresh`'s scope; `/dashboard` builds and opens the live ccstats
-dashboard (`tools/ccstats/dashboard.py`), project-scoped, not part of either sweep. Cross-project
-context lives in the claude-code-transcripts project memory (`cc-warehouse-and-cc-vantage`);
-sibling project: `../cc-vantage`.
+dashboard (`tools/ccstats/dashboard.py`), project-scoped, not part of either sweep. Claude Code's
+memory is not used on this system (the principal, 2026-09-30: "We are not using claude code's
+memory on this system"; memory freeze D-20260929-A01), so nothing here is read from a memory
+file: cross-project notes are engage records. Sibling project: `../cc-vantage`.

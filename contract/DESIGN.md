@@ -2237,6 +2237,87 @@ named a temp file `.<name>.<rand>.tmp`, so a target named `_index.md` got
 `._index.md...`, a name Samba on the archive share refuses (it keeps `._` for
 macOS metadata). A name starting with `_` now gets `.ccw` in front.
 
+### 2026-11-28 - a share mounted only for the sweep: marker per folder, owed builds, heartbeat
+
+Context: the design for running `ccw` on every machine (one archive root per machine
+on a network share, mounted only while its sweep runs, an empty mount point in
+between). Three decisions, made by the job that built them and agreed with the
+principal's main session before the build; the principal's standing instruction for
+the evening was to take the recommended option.
+
+1. **The marker is re-checked when each folder is made, not only once per item.**
+   `RootGuard` already checked before every writing item; the gap was the item in
+   flight, because every writer used `mkdir(parents=True)` and so could recreate a
+   vanished root or write into a bare mount point. All archive writers now make folders
+   through `archive.make_folder` / `make_below`. The check applies to a root that
+   `root_problem` has passed in this process; every writing entry point passes one first
+   (`require_root`, the companions child's own check, `RootGuard`), so production is
+   covered and unit callers on bare temp folders keep the old behaviour. Rejected:
+   checking every caller unconditionally, which would have meant marking roots in 24
+   test files for no change in production.
+2. **A refused hook capture is owed to the archive, and the sweep pays it.** Two local
+   files with one writer each: `archive-owed.json` (the newest refusal, written by the
+   capture path after its catalog row exists, under a short lock, max of old and new)
+   and `archive-built.json` (the start of the last sweep build that ran and kept its
+   root). Owed while the newest refusal is later, or while no build was ever recorded,
+   so a catalog filled before this existed is filed once. The sweep files each owed
+   head's JSONL during its session pass so sub-agents nest under their parent. Rejected:
+   building on every sweep with an archive (the build's walk of every folder is most of a
+   night's cost on the share), and scanning `capture.jsonl` for refusals (large, parsed
+   every night). A build with a failed head is still recorded: the failure is counted in
+   the heartbeat's `unfiled` and retried by `ccw repair`, so one bad head cannot make
+   every night an owed night.
+3. **A heartbeat after every sweep that kept its root**, on the share and locally, with
+   a key set fixed as a contract with `ccw doctor` (CHANGELOG, Unreleased). The share
+   copy is written only while the marker is there; a failed share write never fails the
+   sweep. `machine` is the host name because no config key names a machine.
+
+Evidence: `tests/test_sweep_share_side.py` (36 tests; the in-flight and owed-parent tests
+fail against a mutant with the old `mkdir`); full suite on the 3090, 4 shards. An
+independent review found 7 issues, 6 fixed before landing, 1 deferred as an engage idea.
+
+### 2026-11-28 - "share away" in `ccw doctor`, and the render child on an away share
+
+Context: the same every-machine design. Between sweeps a box's archive root is an empty
+mount point with no marker; the hook keeps each session in the vault and the next sweep
+files it. Before this, doctor failed three blocking lines (`archive root`, `desync`,
+`unreadable`) at every session start there, and the render child notified an error and
+wrote no local pages at every session end. Decided by the job that built it
+(cc-warehouse-main-share-away), agreed with the principal's main session before the
+build; red-team points R2, R8, R9 and R20 folded in; the principal's standing instruction
+for the evening was to take the recommended option.
+
+1. **"Share away" is one narrow shape**, `doctor.is_share_away`: `archive_root` set,
+   `keep_objects` true, no marker, and the root absent or an EMPTY folder. Everything else
+   `root_problem` refuses keeps its FAIL: the vault off (nothing else holds the sessions),
+   a non-empty unmarked folder (a real tree that needs `--init`), a bad marker or zone,
+   and a warehouse overlap. The render child shares the same predicate (R9 of section 14:
+   one function for the diagnosis and the behaviour). Rejected: treating every refusal
+   with the vault on as share away, which would have silenced a wrong-zone marker.
+2. **The clock is the last share write, read from the LOCAL heartbeat**:
+   `share_written_at` when present, else `at` when `share` is "written"; no heartbeat or
+   no proof is a FAIL. The threshold is a config key, `share_away_days`, default 3 (two
+   missed daily sweeps; well inside the 7-day soak and the 14-day snapshot keep), because a
+   laptop that waits at home while its owner travels is away for longer. Rejected: a fixed
+   3 days (cc-warehouse-main, relaying the principal's "home only" answer for the laptop).
+3. **What doctor says while away:** an ok line naming the captures refused since the last
+   share write (keyed by payload hash, so it says "capture(s)", not sessions) and the
+   heartbeat's `unfiled`, which never changes the verdict; `desync` and `unreadable` are
+   not checked, since nothing is mounted to check. The FAIL line never carries
+   `root_problem`'s `--init` hint (R9 of the red team): an agent following it would adopt
+   the empty mount point as an archive and fork the tree.
+4. **The render child on an away share** writes the local projection, skips the archive
+   mirror, logs one `info` line and exits 0 with no error notification (red-team R2). With
+   `keep_projections` false it writes nothing and logs no `render-done`, since doctor
+   reads that line as the pipeline finishing. The next sweep's build files the archive
+   copy (`build._head_is_current` is false for a missing folder).
+
+Evidence: `tests/test_doctor_share_away.py`, including the real hook's `main()` fed a
+real share-away report, and the real `sweep.write_heartbeat` mounted then unreachable.
+Full suite on the 3090, 4 shards. An independent review found 0 serious and 6 smaller
+issues, all fixed; its test for a non-object log line found the same defect in 6 older
+doctor readers, now one helper (`_json_object`).
+
 ### 2026-11-29 - the post-sweep build re-hashes only folders a writer marked
 
 Ruling: Gavin, cc-warehouse a07bfcf0 Q1: A ("Dig now: a job session finds out whether
@@ -2611,84 +2692,3 @@ prompts) are outside it and still need a hand bump. `__version__` stays for
 `ccw --version` only. KNOWN, NOT CHANGED: commits after v0.1.4 that changed page output
 (for example ticket 28.11's opt-in sub-agent pages) never triggered a redraw, because the
 package version did not move. The new number keeps that state; it does not fix past drift.
-
-### 2026-11-28 - a share mounted only for the sweep: marker per folder, owed builds, heartbeat
-
-Context: the design for running `ccw` on every machine (one archive root per machine
-on a network share, mounted only while its sweep runs, an empty mount point in
-between). Three decisions, made by the job that built them and agreed with the
-principal's main session before the build; the principal's standing instruction for
-the evening was to take the recommended option.
-
-1. **The marker is re-checked when each folder is made, not only once per item.**
-   `RootGuard` already checked before every writing item; the gap was the item in
-   flight, because every writer used `mkdir(parents=True)` and so could recreate a
-   vanished root or write into a bare mount point. All archive writers now make folders
-   through `archive.make_folder` / `make_below`. The check applies to a root that
-   `root_problem` has passed in this process; every writing entry point passes one first
-   (`require_root`, the companions child's own check, `RootGuard`), so production is
-   covered and unit callers on bare temp folders keep the old behaviour. Rejected:
-   checking every caller unconditionally, which would have meant marking roots in 24
-   test files for no change in production.
-2. **A refused hook capture is owed to the archive, and the sweep pays it.** Two local
-   files with one writer each: `archive-owed.json` (the newest refusal, written by the
-   capture path after its catalog row exists, under a short lock, max of old and new)
-   and `archive-built.json` (the start of the last sweep build that ran and kept its
-   root). Owed while the newest refusal is later, or while no build was ever recorded,
-   so a catalog filled before this existed is filed once. The sweep files each owed
-   head's JSONL during its session pass so sub-agents nest under their parent. Rejected:
-   building on every sweep with an archive (the build's walk of every folder is most of a
-   night's cost on the share), and scanning `capture.jsonl` for refusals (large, parsed
-   every night). A build with a failed head is still recorded: the failure is counted in
-   the heartbeat's `unfiled` and retried by `ccw repair`, so one bad head cannot make
-   every night an owed night.
-3. **A heartbeat after every sweep that kept its root**, on the share and locally, with
-   a key set fixed as a contract with `ccw doctor` (CHANGELOG, Unreleased). The share
-   copy is written only while the marker is there; a failed share write never fails the
-   sweep. `machine` is the host name because no config key names a machine.
-
-Evidence: `tests/test_sweep_share_side.py` (36 tests; the in-flight and owed-parent tests
-fail against a mutant with the old `mkdir`); full suite on the 3090, 4 shards. An
-independent review found 7 issues, 6 fixed before landing, 1 deferred as an engage idea.
-
-### 2026-11-28 - "share away" in `ccw doctor`, and the render child on an away share
-
-Context: the same every-machine design. Between sweeps a box's archive root is an empty
-mount point with no marker; the hook keeps each session in the vault and the next sweep
-files it. Before this, doctor failed three blocking lines (`archive root`, `desync`,
-`unreadable`) at every session start there, and the render child notified an error and
-wrote no local pages at every session end. Decided by the job that built it
-(cc-warehouse-main-share-away), agreed with the principal's main session before the
-build; red-team points R2, R8, R9 and R20 folded in; the principal's standing instruction
-for the evening was to take the recommended option.
-
-1. **"Share away" is one narrow shape**, `doctor.is_share_away`: `archive_root` set,
-   `keep_objects` true, no marker, and the root absent or an EMPTY folder. Everything else
-   `root_problem` refuses keeps its FAIL: the vault off (nothing else holds the sessions),
-   a non-empty unmarked folder (a real tree that needs `--init`), a bad marker or zone,
-   and a warehouse overlap. The render child shares the same predicate (R9 of section 14:
-   one function for the diagnosis and the behaviour). Rejected: treating every refusal
-   with the vault on as share away, which would have silenced a wrong-zone marker.
-2. **The clock is the last share write, read from the LOCAL heartbeat**:
-   `share_written_at` when present, else `at` when `share` is "written"; no heartbeat or
-   no proof is a FAIL. The threshold is a config key, `share_away_days`, default 3 (two
-   missed daily sweeps; well inside the 7-day soak and the 14-day snapshot keep), because a
-   laptop that waits at home while its owner travels is away for longer. Rejected: a fixed
-   3 days (cc-warehouse-main, relaying the principal's "home only" answer for the laptop).
-3. **What doctor says while away:** an ok line naming the captures refused since the last
-   share write (keyed by payload hash, so it says "capture(s)", not sessions) and the
-   heartbeat's `unfiled`, which never changes the verdict; `desync` and `unreadable` are
-   not checked, since nothing is mounted to check. The FAIL line never carries
-   `root_problem`'s `--init` hint (R9 of the red team): an agent following it would adopt
-   the empty mount point as an archive and fork the tree.
-4. **The render child on an away share** writes the local projection, skips the archive
-   mirror, logs one `info` line and exits 0 with no error notification (red-team R2). With
-   `keep_projections` false it writes nothing and logs no `render-done`, since doctor
-   reads that line as the pipeline finishing. The next sweep's build files the archive
-   copy (`build._head_is_current` is false for a missing folder).
-
-Evidence: `tests/test_doctor_share_away.py`, including the real hook's `main()` fed a
-real share-away report, and the real `sweep.write_heartbeat` mounted then unreachable.
-Full suite on the 3090, 4 shards. An independent review found 0 serious and 6 smaller
-issues, all fixed; its test for a non-object log line found the same defect in 6 older
-doctor readers, now one helper (`_json_object`).

@@ -820,9 +820,9 @@ personal paths.
 
 ---
 
-## Unreleased
+## Earlier history: the v1 build and its first fixes
 
-### Fixes waiting for the next release cut
+### Fixed 2026-09-07, released in 0.1.3
 
 - **`ccw doctor` no longer reports a hook ok when the script it names is gone**
   (`03f7921`, 2026-09-07). A false green: the `hook` check matched on the command

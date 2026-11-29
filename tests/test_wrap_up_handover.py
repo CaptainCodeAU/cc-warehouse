@@ -200,6 +200,7 @@ def _step5_problems(text: str) -> list[str]:
         ("pj-homes", "Step 5 still names a handoff in .claude/pj-homes"),
         ('"Next: see `HANDOFF.md`"', "Step 5 still points the session log at HANDOFF.md"),
         ("wc -l OPENING-PROMPT.md HANDOFF.md", "Step 5 still measures HANDOFF.md"),
+        ("wc -l OPENING-PROMPT.md", "Step 5 still reads OPENING-PROMPT.md, a history file (#8568)"),
     ):
         if retired in step5:
             problems.append(why)
@@ -225,6 +226,7 @@ def test_the_step5_check_rejects_the_pj_wrap_up_handoff_step() -> None:
     assert any("pj-homes" in problem for problem in problems)
     assert any("points the session log" in problem for problem in problems)
     assert any("measures HANDOFF.md" in problem for problem in problems)
+    assert any("reads OPENING-PROMPT.md" in problem for problem in problems)
 
 
 def test_the_old_pj_homes_file_stays_retired() -> None:

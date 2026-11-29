@@ -298,17 +298,10 @@ would start rewriting the file if it ever ran again.
   rulings). Do not copy the next step, the waiting decisions or the hazards from the handoff
   lines: write "Next: see the captain's log (`engage-go handoff`)" instead, so the two never
   drift apart.
-- **`OPENING-PROMPT.md` is not the queue.** Its first line says so itself: the live queue is
-  this project's engage to-dos (the engage pane) and the captain's log. Do not add a queue, a
-  next step or a narrative to it; fix it only where it now says something false. That narrating
-  habit is what grew it to 1,930 lines before the 2026-08-27 split.
-
-```bash
-wc -l OPENING-PROMPT.md
-```
-
-Say its line count in the report. If it has crept past roughly 150-200 lines, say a trim may be
-due. Do not fix it here uninvited.
+- **`OPENING-PROMPT.md` is history (since 2026-10-19, engage #3344), and this step does not read
+  it.** Its first line says so itself: the live queue is this project's engage to-dos (the
+  engage panel) and the captain's log. Do not add a queue, a next step or a narrative to it.
+  engage's mousetrap reports any command that names it (#8568), so do not count or read it here.
 
 Also re-read the session for anything raised in prose as "worth doing later" / "still open" /
 "not done yet" that has no home yet. Give it one: the ticket's own open list when it belongs to
@@ -481,8 +474,7 @@ for anything that could otherwise read as a silent pass:
 Cover: who started this run (Step H: from /session-end, or `check` direct); Step 0's result;
 SESSION_START_REF and how Step 1 found it (or NOT MEASURED and why); the guard totals verbatim;
 the release-tag check and what (if anything) was pushed; which ticket/decision files gained
-entries; any handoff line this run found false; whether `OPENING-PROMPT.md` needed a
-correction, and its line count; each item added to engage, by id; the CHANGELOG entry if
+entries; any handoff line this run found false; each item added to engage, by id; the CHANGELOG entry if
 one was written; the `--control`
 result AND the secrets scan's own summary line (both quoted, not summarized as "clean"); commit
 + push confirmation and the tag name if any; anything still open with its trigger; anything that
