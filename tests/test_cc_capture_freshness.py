@@ -821,3 +821,45 @@ def test_every_hook_imports_cleanly_under_an_old_python3() -> None:
     assert offenders == [], (
         f"hooks that die under python {version[0]}.{version[1]} ({interpreter}): {offenders}"
     )
+
+
+# ---------------------------------------------------------------------------
+# W-20261001-A60 (#1689). Ruling, Gavin, 1 Oct 2026: the alert names doctor's
+# first blocking FAIL line instead of "capture has been broken".
+# ---------------------------------------------------------------------------
+
+_DOCTOR_FAILING = (
+    "  ok  reachable   ccw resolves to /x/ccw\n"
+    "  ok  uncaptured  Uncaptured: 26 session(s) in /x/projects with no catalog row\n"
+    "      dispatch    3 session(s) never reached ccw-hook.log\n"
+    "  FAIL overdue     8 uncaptured session(s) older than newer captured work\n"
+    "  FAIL desync      2 problem(s) in the 25 most recently captured folder(s)\n"
+    "\n"
+    "doctor: 2 problem(s)\n"
+)
+
+
+def test_the_first_blocking_fail_line_is_extracted() -> None:
+    first = _freshness().extract_first_fail(_DOCTOR_FAILING)
+    assert first == "overdue: 8 uncaptured session(s) older than newer captured work"
+
+
+def test_no_fail_line_extracts_nothing() -> None:
+    assert _freshness().extract_first_fail("  ok  desync      0 problems\n") is None
+
+
+def test_every_tier_names_the_failing_check_not_capture() -> None:
+    freshness = _freshness()
+    first = freshness.extract_first_fail(_DOCTOR_FAILING)
+    for seconds in (_MILD, _WARN, _ALERT):
+        message = freshness.freshness_message(seconds, 26, failed=first)
+        assert message is not None
+        assert "capture has been broken" not in message, message
+        assert "overdue: 8 uncaptured" in message, message
+    assert "ALERT" in (freshness.freshness_message(_ALERT, 26, failed=first) or "")
+
+
+def test_a_doctor_with_no_fail_line_keeps_the_generic_wording() -> None:
+    """A doctor that crashed before printing any line still escalates."""
+    message = _freshness().freshness_message(_ALERT, None, failed=None)
+    assert message is not None and "ALERT" in message and "Run `ccw doctor`" in message

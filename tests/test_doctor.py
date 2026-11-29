@@ -1604,3 +1604,52 @@ def test_dispatch_check_never_blocks_doctors_exit_code(
 
     assert result.code == 0, f"a dispatch gap alone failed doctor: {result.out}"
     assert "dispatch" in result.out, result.out
+
+
+# ---------------------------------------------------------------------------
+# W-20260929-A191 (#1659): a desync made only of missing rendered files names its fix
+# ---------------------------------------------------------------------------
+
+
+def _desync_line(out: str) -> str:
+    """The `desync` check's own line, matched on its name column (a temp path
+    holding the word "desync" must not match)."""
+    return next(line for line in out.splitlines() if line[7:18].strip() == "desync")
+
+
+def test_a_desync_of_only_missing_rendered_files_names_ccw_repair(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """A killed sweep leaves folders whose JSONL is safe and whose pages are
+    missing. `ccw repair` fixes exactly that shape, so the FAIL line says so."""
+    archive_root = tmp_path / "archive"
+    configure(ccw_env, archive_root)
+    write_transcript(ccw_env, stale_session(UUID_A), session_id=UUID_A)
+    assert run_ccw(["sweep"], ccw_env).code == 0
+    _break_render(next(archive.walk_folders(archive_root)))
+    _age_capture(ccw_env, UUID_A, seconds_ago=3600)
+
+    result = run_ccw(["doctor"], ccw_env)
+    assert result.code != 0
+    line = _desync_line(result.out)
+    assert "FAIL" in line, line
+    assert "fix: ccw repair" in line, line
+
+
+def test_a_desync_with_a_hash_problem_keeps_todays_wording(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """A changed JSONL is not something re-rendering should paper over, so the
+    repair hint is never offered for it."""
+    archive_root = tmp_path / "archive"
+    configure(ccw_env, archive_root)
+    write_transcript(ccw_env, stale_session(UUID_A), session_id=UUID_A)
+    assert run_ccw(["sweep"], ccw_env).code == 0
+    _tamper(next(archive.walk_folders(archive_root)))
+    _age_capture(ccw_env, UUID_A, seconds_ago=3600)
+
+    result = run_ccw(["doctor"], ccw_env)
+    assert result.code != 0
+    line = _desync_line(result.out)
+    assert "FAIL" in line, line
+    assert "fix: ccw repair" not in line, line

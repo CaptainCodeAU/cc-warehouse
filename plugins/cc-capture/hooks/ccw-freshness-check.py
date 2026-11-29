@@ -379,6 +379,36 @@ def extract_uncaptured(doctor_output: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+# W-20261001-A60 (#1689): doctor's report_text line for a blocking failure is
+# f"  FAIL {name:<11} {detail}". A name may hold a space ("hook runs") or run
+# past 11 columns ("archive root"), so the columns decide, not a regex.
+_FAIL_PREFIX = "  FAIL "
+_NAME_WIDTH = 11
+_FAIL_DETAIL_MAX = 160
+
+
+def extract_first_fail(doctor_output: str) -> str | None:
+    """`name: detail` for the first blocking FAIL line in a real `ccw doctor`
+    report, or None when it printed none (a crash before any line). Ruling,
+    Gavin, 1 Oct 2026: the alert names this line instead of the generic
+    "capture has been broken", which misled when the failing check was not
+    capture at all."""
+    for line in doctor_output.splitlines():
+        if not line.startswith(_FAIL_PREFIX):
+            continue
+        rest = line[len(_FAIL_PREFIX):]
+        if rest[_NAME_WIDTH:_NAME_WIDTH + 1] == " ":
+            name, detail = rest[:_NAME_WIDTH], rest[_NAME_WIDTH + 1:]
+        else:
+            cut = rest.find(" ", _NAME_WIDTH)
+            name, detail = (rest, "") if cut < 0 else (rest[:cut], rest[cut + 1:])
+        name, detail = name.strip(), detail.strip()
+        if len(detail) > _FAIL_DETAIL_MAX:
+            detail = detail[: _FAIL_DETAIL_MAX - 3] + "..."
+        return f"{name}: {detail}" if detail else name
+    return None
+
+
 def _now() -> datetime:
     """The one clock this script reads, so tests can move it."""
     return datetime.now(timezone.utc)
@@ -846,6 +876,7 @@ def freshness_message(
     broken_for_s: float | None,
     uncaptured: int | None,
     floor: int = 0,
+    failed: str | None = None,
 ) -> str | None:
     """The escalating line to print, or None to stay quiet.
 
@@ -859,6 +890,16 @@ def freshness_message(
         return None
     tier = max(_tier(broken_for_s), floor)
     lasted = _duration(broken_for_s)
+    if failed is not None:
+        # `failed` is doctor's first blocking FAIL line (extract_first_fail).
+        return (
+            f"cc-warehouse: ccw doctor failed ({failed}), first seen {lasted} ago. "
+            f"Run `ccw doctor`.",
+            f"cc-warehouse: WARNING - ccw doctor has been failing for {lasted} "
+            f"({failed}). Run `ccw doctor`.",
+            f"cc-warehouse: ALERT - ccw doctor has been failing for {lasted} "
+            f"({failed}). Run `ccw doctor` now.",
+        )[tier]
     detail = f"{uncaptured} uncaptured" if uncaptured is not None else "count unknown"
     return (
         f"cc-warehouse: capture check failed ({detail}), first seen {lasted} ago. "
@@ -1014,7 +1055,8 @@ def _check(executable: str, started: datetime, lock_fd: int | None) -> int:
         # trusted either, so it alerts each time until the file is fixed.
         floor = 1 if (lost or not saved) else 0
         tier = max(_tier(broken_for), floor)
-        message = freshness_message(broken_for, uncaptured, floor=floor) or ""
+        failed = extract_first_fail(result.stdout) if result is not None else None
+        message = freshness_message(broken_for, uncaptured, floor=floor, failed=failed) or ""
         if floor:
             message += " (The freshness state file could not be read or written, so how long is unknown.)"
         message += growth_context(rate)

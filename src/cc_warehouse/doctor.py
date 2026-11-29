@@ -1356,7 +1356,14 @@ def _pipeline_in_flight(config: Config, shorts: set[str], now: datetime) -> dict
     }
 
 
-def _desync(config: Config) -> tuple[int, int, int, str | None]:
+def _desync(config: Config) -> tuple[int, int, int, str | None]:  # pyright: ignore[reportUnusedFunction]
+    """`_desync_full` without its repair hint: the four values the desync tests
+    unpack (over 30 call sites in tests/), kept so they need no change."""
+    checked, problems, pending, first, _render_only = _desync_full(config)
+    return checked, problems, pending, first
+
+
+def _desync_full(config: Config) -> tuple[int, int, int, str | None, bool]:
     """Verify the most recently captured archive folders against their own manifests
     (ticket 31.5). Returns (checked, problems, pending, first problem description or
     None) -- `problems` is what blocks `report.ok`; `pending` never does.
@@ -1431,7 +1438,7 @@ def _desync(config: Config) -> tuple[int, int, int, str | None]:
     recent, broken = _desync_scan(config, quick=True)
     folders = [item.folder for item in recent]
     if not broken:
-        return len(folders), 0, 0, None
+        return len(folders), 0, 0, None, False
     # broken is non-empty only when the scan actually verified a configured
     # archive, so config.root is a real warehouse to check locks against.
     batch_since = batch_started_at(config.root)
@@ -1488,7 +1495,13 @@ def _desync(config: Config) -> tuple[int, int, int, str | None]:
             problems.append((folder, folder_problems))
     problem_count = sum(len(p) for _, p in problems)
     first = f"{problems[0][0].name}: {problems[0][1][0].problem}" if problems else None
-    return len(folders), problem_count, pending_count, first
+    # W-20260929-A191 (#1659): when every real problem is a missing generated
+    # file (a killed sweep or render), re-rendering is the whole fix, so the
+    # FAIL line can name `ccw repair`. Any other shape keeps today's wording.
+    render_only = bool(problems) and all(
+        p.problem.startswith("missing ") for _, folder_problems in problems for p in folder_problems
+    )
+    return len(folders), problem_count, pending_count, first, render_only
 
 
 def _overdue(config: Config, walk_root: Path) -> tuple[int, str | None]:
@@ -1953,7 +1966,9 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
     # `unreadable` read folders on the share, so they cannot be checked and
     # would FAIL on every one; the `archive root` line owns the verdict.
     away = is_share_away(config)
-    checked, problems, pending, first_problem = (0, 0, 0, None) if away else _desync(config)
+    checked, problems, pending, first_problem, render_only = (
+        (0, 0, 0, None, False) if away else _desync_full(config)
+    )
     pending_suffix = f", {pending} pending render(s)" if pending else ""
     if away:
         desync_detail = SHARE_AWAY_SKIPPED
@@ -1970,6 +1985,7 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
         desync_detail = (
             f"{problems} problem(s){pending_suffix} in the {checked} most recently captured"
             f" folder(s) {_QUICK_NOTE}, e.g. {first_problem}"
+            + ("; fix: ccw repair" if render_only else "")
         )
     checks.append(Check("desync", problems == 0, desync_detail))
 
