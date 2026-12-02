@@ -28,6 +28,31 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-fifth handoff, 2026-12-02 (job session cc-warehouse-main-version-race-fixes: build stamp, idempotence race)
+
+- **#8550 part 5, a build that is not its tag's release says so.** New `hatch_build.py`
+  (build time only) writes `cc_warehouse/_build.json` into every wheel and sdist through
+  `force_include`, never into `src/`: commit, dirty, tag, commits past `v<version>`; a wheel
+  built from the sdist carries the sdist's stamp; GITHUB_REF/GITHUB_SHA count for a shallow tag
+  checkout, so release.yml is unchanged. New `src/cc_warehouse/buildinfo.py` (stdlib) reads it;
+  a missing or bad stamp is "unknown", never "release". `ccw doctor`'s install line gains
+  `; build: v0.1.6 release` or `; build: NOT the v0.1.6 release: ...  <- not a release build`
+  (starter's answer A); an editable line is unchanged and ignores any stamp. `ccw --version` and
+  `ccw version` keep line 1 the plain version and add a `build:` line 2 only when not the
+  release, because dotfiles' install.sh (lines 6339, 6359, 6620 at 2cf2d4b) and Network_Plan's 3
+  sweep scripts parse line 1 (their answers, recorded in the job plan).
+- **Checked by hand:** a trial `uv build` of this tree gave a stamp 2 commits past v0.1.6, dirty;
+  its `ccw --version` printed the warning line and its `ccw doctor` (scratch HOME) the flagged
+  install line; a scratch repo tagged at HEAD built a clean release stamp and `--version`
+  printed only `0.1.6`.
+- **#9299:** `tests/test_archive_live.py`'s `capture()` now waits for the hook's render child's
+  `render-done` line (new `conftest.log_status_count`) before its synchronous render.
+- **Gates:** ruff clean, pyright 0 errors; pytest, 3 rounds of 4 shards sent side by side as
+  separate tr-run calls: every round 288 + 619 + 834 + 620 = 2,361 passed, 1 skipped; 3 runs
+  tr-run disregarded for a busy disk (87% to 94%) had passed as well, and their retests passed.
+- No version bump, tag, release or reinstall (not in Gavin's words for this job).
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-fourth handoff, 2026-12-02 (job session release-ccw: ccw 0.1.6 released and rolled out)
 
 - **Release 0.1.6, commit a362bb5, tag v0.1.6.** Patch: `tests/golden/` has no diff since

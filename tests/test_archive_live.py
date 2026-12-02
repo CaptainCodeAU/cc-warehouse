@@ -26,8 +26,10 @@ from conftest import (
     entry,
     hook_payload,
     jsonl,
+    log_status_count,
     mark_archive,
     run_ccw,
+    settle_log_status,
     tree_snapshot,
     warehouse_root,
     write_transcript,
@@ -78,10 +80,18 @@ def configure(env: dict[str, str], tmp_path: Path, archive_root: Path | None) ->
 
 def capture(env: dict[str, str], uuid: str, data: bytes) -> None:
     transcript = write_transcript(env, data, session_id=uuid, name=f"{uuid}.jsonl")
+    done_before = log_status_count(env, "render-done")
     result = run_ccw(["hook"], env, stdin=hook_payload(transcript, cwd=CWD, session_id=uuid))
     assert result.code == 0, result.err
-    # The hook spawns a DETACHED child; render synchronously so the assertions
-    # below are about behaviour rather than about a race with a background pid.
+    # The hook spawns a DETACHED render child. Wait for ITS terminal line before
+    # anything else: on a busy disk it was still writing `.manifest.json.*.tmp`
+    # when the idempotence test took its "before" snapshot (#9299, 2 Dec 2026).
+    # Every caller passes bytes the warehouse has not seen, so each hook spawns
+    # exactly one child; a child that fails writes no `render-done` and this
+    # fails loudly instead of letting a broken capture pass.
+    settle_log_status(env, "render-done", done_before + 1)
+    # Then render synchronously so the assertions below are about behaviour
+    # rather than about a race with a background pid.
     rendered = run_ccw(["render", "--session", f"s:{_short(env, uuid)}"], env)
     assert rendered.code == 0, rendered.err
 

@@ -82,3 +82,49 @@ def _config(env: dict[str, str]):
     from cc_warehouse.config import Config
 
     return Config(root=Path(env["CCW_ROOT"]))
+
+
+# ---------------------------------------------------------------------------
+# #8550: the install line names the build, so a frozen build past its tag
+# cannot pass as the release (tests/test_build_stamp.py has the mechanism).
+# ---------------------------------------------------------------------------
+
+_FROZEN = Path(
+    "/Users/x/.local/share/uv/tools/cc-warehouse/lib/python3.14/site-packages/cc_warehouse"
+)
+
+
+def test_the_install_line_names_a_release_build() -> None:
+    from cc_warehouse import buildinfo
+
+    info = buildinfo.BuildInfo("0.1.6", "a" * 40, False, "v0.1.6", 0)
+    detail = doctor.install_detail("frozen", _FROZEN, info, "0.1.6")
+    assert detail.startswith(f"frozen: running from {_FROZEN}"), detail
+    assert "; build: v0.1.6 release" in detail
+    assert "<-" not in detail
+
+
+def test_the_install_line_flags_a_build_past_its_tag() -> None:
+    from cc_warehouse import buildinfo
+
+    info = buildinfo.BuildInfo("0.1.6", "abc1234" + "0" * 33, False, "v0.1.6", 12)
+    detail = doctor.install_detail("frozen", _FROZEN, info, "0.1.6")
+    assert "; build: NOT the v0.1.6 release: 12 commits past it, from abc1234" in detail
+    assert detail.endswith("<- not a release build"), detail
+
+
+def test_the_install_line_says_unknown_without_a_stamp() -> None:
+    detail = doctor.install_detail("frozen", _FROZEN, None, "0.1.6")
+    assert "; build: unknown" in detail
+
+
+def test_an_editable_line_keeps_its_warning_and_ignores_any_stamp() -> None:
+    """An editable checkout runs whatever src/ holds now, so no stamp describes
+    it; a stale one left by some earlier build must not be believed."""
+    from cc_warehouse import buildinfo
+
+    info = buildinfo.BuildInfo("0.1.6", "a" * 40, False, "v0.1.6", 0)
+    src = Path("/Users/x/CODE/cc-warehouse/src/cc_warehouse")
+    detail = doctor.install_detail("editable", src, info, "0.1.6")
+    assert "release" not in detail
+    assert "  <- edits to this checkout ARE the capture path" in detail

@@ -860,6 +860,27 @@ def settle_companions(env: Mapping[str, str], expected: int = 1, timeout: float 
     settle_log_status(env, "companions-done", expected, timeout)
 
 
+def log_status_count(env: Mapping[str, str], status: str) -> int:
+    """How many `logs/capture.jsonl` lines carry this `status` right now (0 when
+    the log does not exist yet). A caller that fires one more detached child
+    reads this first, then waits for `settle_log_status(..., count + 1)`, so it
+    waits for THAT child rather than one that already finished (#9299)."""
+    log = warehouse_root(env) / "logs" / "capture.jsonl"
+    if not log.is_file():
+        return 0
+    done = 0
+    for line in log.read_text(encoding="utf-8").splitlines():
+        try:
+            record = cast(object, json.loads(line))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            typed = cast(dict[str, object], record)
+            if typed.get("status") == status:
+                done += 1
+    return done
+
+
 def settle_log_status(
     env: Mapping[str, str], status: str, expected: int = 1, timeout: float = 30.0
 ) -> None:
@@ -871,19 +892,8 @@ def settle_log_status(
     log = warehouse_root(env) / "logs" / "capture.jsonl"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if log.is_file():
-            done = 0
-            for line in log.read_text(encoding="utf-8").splitlines():
-                try:
-                    record = cast(object, json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(record, dict):
-                    typed = cast(dict[str, object], record)
-                    if typed.get("status") == status:
-                        done += 1
-            if done >= expected:
-                return
+        if log_status_count(env, status) >= expected:
+            return
         time.sleep(0.05)
     raise AssertionError(
         f"detached children did not settle within {timeout}s under {log}"

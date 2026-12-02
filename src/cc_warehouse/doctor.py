@@ -31,7 +31,18 @@ from pathlib import Path
 from typing import cast
 
 import cc_warehouse
-from cc_warehouse import archive, build, parallel, parser, reconcile, registry, status, store, sweep
+from cc_warehouse import (
+    archive,
+    build,
+    buildinfo,
+    parallel,
+    parser,
+    reconcile,
+    registry,
+    status,
+    store,
+    sweep,
+)
 from cc_warehouse.config import Config, layout_problem
 
 # How far behind the rest of the corpus a session may fall before it counts as
@@ -163,6 +174,24 @@ def install_mode(module_file: Path) -> str:
     """
     parts = set(module_file.parts)
     return "frozen" if {"site-packages", "dist-packages"} & parts else "editable"
+
+
+def install_detail(
+    mode: str, module: Path, info: buildinfo.BuildInfo | None, version: str
+) -> str:
+    """The `install` line's text: the mode, where the code loaded from, and for a
+    frozen install which build it is (#8550). Two machines both said 0.1.4 on
+    28 Nov 2026, 188 commits apart; naming the build makes that visible here.
+
+    An editable checkout runs whatever src/ holds now, so no stamp describes it
+    and a stale one from an earlier build is not read. A frozen build with no
+    stamp is "unknown", never "release"."""
+    if mode == "editable":
+        return f"{mode}: running from {module}  <- edits to this checkout ARE the capture path"
+    text = f"{mode}: running from {module}; build: {buildinfo.summary(info, version)}"
+    if info is not None and not buildinfo.is_release(info, version):
+        text += "  <- not a release build"
+    return text
 
 
 _SCRIPT_SUFFIXES = {".py", ".sh", ".ts", ".js"}
@@ -2094,12 +2123,7 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
         Check(
             "install",
             True,
-            f"{mode}: running from {module}"
-            + (
-                "  <- edits to this checkout ARE the capture path"
-                if mode == "editable"
-                else ""
-            ),
+            install_detail(mode, module, buildinfo.read(), cc_warehouse.__version__),
             blocking=False,
         )
     )

@@ -22,7 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
-Nothing yet.
+- **A build that is not its tag's release now says so (#8550).** On 28 Nov 2026 two machines both reported 0.1.4, one the PyPI release and one a frozen build of master 188 commits later. A build hook (`hatch_build.py`, build time only; the runtime stays stdlib) now writes `cc_warehouse/_build.json` into every wheel and sdist: the commit, whether the tree had uncommitted changes, and how many commits it is past `v<version>`. `ccw doctor`'s `install` line gains `; build: v0.1.6 release` or `; build: NOT the v0.1.6 release: 12 commits past it, from abc1234  <- not a release build`, and `unknown` when there is no stamp; an editable line is unchanged. `ccw --version` and `ccw version` keep line 1 exactly the plain version, because other machines' scripts parse it, and add a second `build: ...` line only for a build that is not the release. The `Uncaptured: <N> session` prefix and every exit code are unchanged.
+- **Test fix (#9299):** `tests/test_archive_live.py`'s capture helper now waits for the hook's detached render child's `render-done` line before rendering again, so the idempotence test no longer snapshots a `.manifest.json.*.tmp` the child is still writing on a busy disk.
 
 ### 0.1.6 - 2026-12-02
 

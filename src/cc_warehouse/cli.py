@@ -104,9 +104,13 @@ def _usage() -> str:
 
 
 def _print_version() -> int:
+    """Line 1 is always the plain version (other machines parse it); a build
+    that is not its tag's release adds a second line saying so (#8550)."""
     import cc_warehouse
+    from cc_warehouse import buildinfo
 
-    print(cc_warehouse.__version__)
+    for line in buildinfo.version_lines(buildinfo.read(), cc_warehouse.__version__):
+        print(line)
     return 0
 
 

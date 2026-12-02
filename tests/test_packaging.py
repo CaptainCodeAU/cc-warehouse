@@ -79,9 +79,11 @@ FORBIDDEN_DIRS: tuple[str, ...] = (
     ".claude-plugin",
 )
 
-# The one file the sdist legitimately holds that git does not track: the metadata
-# the build backend generates. Anything else arrived by accident.
-GENERATED_MEMBERS: frozenset[str] = frozenset({"PKG-INFO"})
+# The files the sdist legitimately holds that git does not track: the metadata
+# the build backend generates, and the build stamp hatch_build.py writes (#8550;
+# a commit id and counts, checked by tests/test_build_stamp.py). Anything else
+# arrived by accident.
+GENERATED_MEMBERS: frozenset[str] = frozenset({"PKG-INFO", "src/cc_warehouse/_build.json"})
 
 
 def scan(members: dict[str, str]) -> list[str]:

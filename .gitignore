@@ -13,3 +13,7 @@ dist/
 # never reads a global ignore, so this line plus the sdist exclude in pyproject.toml
 # keep a second checkout out of the build (2026-09-28, ticket 44).
 .worktree/
+
+# #8550: the build stamp goes into artifacts only (hatch_build.py). Ignored so a
+# wheel built from an sdist takes it once, through the hook, not twice.
+src/cc_warehouse/_build.json
