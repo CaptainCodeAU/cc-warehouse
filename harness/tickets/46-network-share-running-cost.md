@@ -136,3 +136,10 @@ saving is measured against a real baseline rather than an estimate.
     are W-20260930-A59 (stream-json files in a project's memory/ folder cataloged with no
     session uuid), not a cost finding. The sweep moved to 02:00 the same day (operator,
     no scheduled wake), so later runs start at the first wake after 02:00.
+  - MEASURED 2026-12-02 (ccw-sweep.log in the companion's launch-agents/logs/), the
+    scheduled sweep on the share before and after the dirty-folder markers (7268123,
+    #8701): 28 Nov 8 h 48 min (35,310 items), 29 Nov 11 h 50 min (35,999), 30 Nov
+    7 h 6 min (36,297), then with the markers 1 Dec 4 h 45 min (36,579, 0 failed) and
+    2 Dec 4 h 42 min (36,760, 0 failed). Under the 6 h bar #1681 set, so #1681 closes;
+    its daily one-seventh rotation was replaced by the weekly `ccw archive --verify`
+    (DESIGN 15, 29 Nov). Released as 0.1.6 on 2 Dec; the box rollout is dotfiles-main's (RELEASING step 7).
