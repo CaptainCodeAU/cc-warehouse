@@ -28,6 +28,29 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-fourth handoff, 2026-12-02 (job session release-ccw: ccw 0.1.6 released and rolled out)
+
+- **Release 0.1.6, commit a362bb5, tag v0.1.6.** Patch: `tests/golden/` has no diff since
+  v0.1.5 and no `.github/` change; `src/` 5 files +345 -15 (the dirty-folder markers, 7268123,
+  #8701; doctor desync fix hint, #1659; dry-run sub-agent count). Gates before tagging: ruff
+  clean, pyright 0 errors; pytest in 4 shards on the 3090, 311 + 486 + 854 + 686 = 2,337
+  passed, 1 skipped. Shard 2 first failed `test_re_capturing_the_same_session_is_idempotent`
+  (the before-snapshot caught a `.manifest.json.*.tmp` from the detached render child, disk 96%
+  busy); passed on a `--fresh` rerun; filed as #9299.
+- **Published:** release.yml run 46790874704, gates and publish success. PyPI 0.1.6 sha256
+  matches the local `uv build` for both files (wheel 876bf9ec..., sdist 5d359afe...).
+- **This Mac:** no ccw job running and no lock held; frozen reinstall; `ccw doctor` from outside
+  the repo: install frozen, capture is working; `ccw version` 0.1.6.
+- **Rollout (RELEASING step 7):** dotfiles-main raised CCW_MIN_VERSION 0.1.5 to 0.1.6
+  (fifty-shades-of-dotfiles 007e10e) and ran box-apply --install; Network_Plan-main told
+  (additive dirty-folders folder only). Box versions go to cc-warehouse-main.
+- **Sweep times** (ticket 46, 943e3de): 4 h 45 min on 1 Dec, 4 h 42 min on 2 Dec, against
+  11 h 50 min on 29 Nov; #1681 closed. #8760 and #8550 noted with what is left.
+- **Slip:** the tag was pushed in a command joined with ";" to its message scan, which had
+  refused an empty range (exit 2). Rescanned c110584..v0.1.6: exit 0, clean. Logged in the
+  teamwork log.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-third handoff, 2026-11-29 (main session: doctor and alert wording, live capture plugin updated)
 
 - **#1659 and #1689, commit 1bdbe80.** `ccw doctor`'s desync FAIL line ends `; fix: ccw repair`
