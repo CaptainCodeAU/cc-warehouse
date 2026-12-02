@@ -22,6 +22,12 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+Nothing yet.
+
+### 0.1.6 - 2026-12-02
+
+A patch release: default rendered output is byte-identical to 0.1.5 (`tests/golden/matrix-anchor` is untouched since v0.1.5). `src/` changed in 5 files (archive, build, cli, doctor, sweep). It is the version every machine that sweeps into a shared archive should run, because 0.1.5 writes no dirty-folder markers, so a box on 0.1.5 leaves the folders it changes to the next full check. The archive gains one additive folder, `_not-sessions/dirty-folders/`; config keys, the root marker, `ccw sweep`'s flags and exit codes, and the heartbeat fields are unchanged. The first sweep after upgrading runs the full check on every head once (no `archive-checked.json` yet).
+
 - **`ccw doctor`'s desync FAIL line names its fix when re-rendering is the whole fix**
   (#1659, W-20260929-A191, closed 29 Nov 2026). When every real problem in the sampled folders is a missing
   generated file (a killed sweep or render), the line ends `; fix: ccw repair`. A hash,
