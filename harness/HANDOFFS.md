@@ -28,6 +28,25 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-sixth handoff, 2026-12-02 (main session: two jobs started and closed, Finder reveal off)
+
+- **The 1 Dec and 2 Dec sweeps came in at 4 h 45 min and 4 h 42 min** (launch-agents/logs/ccw-sweep.log),
+  down from 11 h 50 min on 29 Nov, so #8701 is closed: the fix was 7268123 (dirty-folder markers).
+- **Two job sessions, each started, briefed, checked and closed by this session:** release-ccw
+  (seventy-fourth entry: 0.1.6 on PyPI, all 4 machines on 0.1.6, #8760 closed once dotfiles-main
+  reported codebox, mlbox and adminmbp at 0.1.6) and version-race-fixes (seventy-fifth entry:
+  #8550 and #9299). The starter answered the second job's design question (doctor's install line
+  may change) and added one condition: line 1 of `ccw --version` stays the plain version, because
+  dotfiles' installer and Network_Plan's sweep scripts parse it. The job checked both and kept it.
+- **The per-capture Finder reveal is off on this Mac** (principal, Q1: A, after the starter
+  explained it came from ccw's own `[notify] open_folder`, not from engage). `open_folder = true`
+  in the operator's config.toml is commented out with a dated note; `[notify]` stays, because the
+  voice keys sit under it. Code default is off and `CCW_OPEN_FOLDER` is unset, so nothing reveals.
+  Checked: tomllib reads `[notify]` as only the 2 voice keys; `ccw doctor`: capture is working.
+  Undo: remove the `#`. This reverses the 2026-08-05 restoration recorded in that file's comment.
+- Not in use yet: the build stamp and the test fix reach machines only with the next release.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-fifth handoff, 2026-12-02 (job session cc-warehouse-main-version-race-fixes: build stamp, idempotence race)
 
 - **#8550 part 5, a build that is not its tag's release says so.** New `hatch_build.py`
