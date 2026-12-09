@@ -2692,3 +2692,54 @@ prompts) are outside it and still need a hand bump. `__version__` stays for
 `ccw --version` only. KNOWN, NOT CHANGED: commits after v0.1.4 that changed page output
 (for example ticket 28.11's opt-in sub-agent pages) never triggered a redraw, because the
 package version did not move. The new number keeps that state; it does not fix past drift.
+
+### 2026-12-09 - model-calls/ and precompact.json archived; one alert per unknown name
+
+Ruling: Gavin, cc-warehouse 4b728579 Q1: A ("A job session adds both copiers, the 12
+tests, the once-per-name notification and the duplicate-folder fix. Tests run on the
+3090, a sub-agent checks the work, then ccw is reinstalled on this Mac."). Record:
+cc-warehouse #10228.
+
+Measured (9 Dec 2026, read-only, this Mac): Claude Code 2.1.339 wrote 17
+`<uuid>/subagents/model-calls/calls.jsonl.record` (9,829 to 40,523 bytes, the only child
+of `model-calls/`) and 2 `<uuid>/precompact.json`; 0 on the other two machines. Each
+record holds 3 JSONL lines per model call (an attachment `sent`, a `type:user isMeta`
+prompt, an attachment `came`), every line `agentId: "model-calls"`, appended during a
+live session. `precompact.json` is a compaction computed and not yet applied, rewritten
+through `precompact.json.tmp` and removed once applied. The ticket 38 notice pinged once
+for each of 17 sessions about the one new name.
+
+Decision:
+1. `model-calls/` is copied to `<session folder>/model-calls/`, NEVER under the
+   archive's `subagents/`: its lines would read as a sub-agent to `archive.is_subagent`.
+   Copy rule: absent is written, equal is unchanged, a longer file whose first <archived
+   bytes> hash to the archived copy replaces it (the sub-agent growth rule, R1: the hash
+   decides), anything else is refused, kept and reported (R5, F6).
+2. `precompact.json`: the latest beside the transcript (`write_if_changed`) and every
+   distinct version under `precompact-history/<sha12>.json` (`write_if_absent`, the
+   `_memory-history` pattern). Bytes that do not parse as JSON are skipped until a later
+   pass. `precompact.json.tmp` joins `sidecars.IGNORED`.
+3. Neither has a manifest key, so neither moves `renderer_version` or makes a folder
+   stale (the 2026-11-02 classifier precedent). Both writers are classified as not
+   changing what the deep check re-hashes.
+4. A fence one level down: every non-`agent-` alternative of
+   `sidecars.SUBAGENT_CHILD_PATTERN` is in `SUBAGENT_CHILD_DIRS` and has a copier in
+   `archive.SUBAGENT_CHILD_COPIERS`. Accepting a name silences its alert, so it happens
+   only with copying it. Any other child of `model-calls/` is reported as
+   `model-calls/<name>`.
+5. Ruling (e) narrowed on the interrupt only: an unknown NAME alerts once across all
+   sessions (`sidecar-alerted.json` in the warehouse folder, starting empty, claimed only
+   while desktop alerts are on, so turning them on later still alerts). The
+   per-folder notice and the per-session audit-log line are unchanged; a refusal still
+   alerts per session notice change.
+6. The sweep's sidecar pass writes into every label folder the catalog files a session
+   under, not the first (`LIMIT 1`); the second folder kept a stale notice.
+7. `ccw share` renders from the payload and never mirrors a folder; a test pins that
+   neither file nor its text reaches a share.
+8. The hook's and the sweep's sub-agent walks prune `subagents/model-calls/`, so a
+   renamed `calls.jsonl` there is never a sub-agent. `ccw import --from` is not pruned:
+   it reads trees from before this file existed.
+9. KNOWN, NOT CHANGED: a session with TWO source `<uuid>/` dirs in two project dirs
+   would have each written into every label folder, so `precompact.json` would alternate
+   and a second record would be refused. Measured 9 Dec: both live 2-label sessions have
+   one source dir each. The known-stranded pass still writes one folder per uuid.

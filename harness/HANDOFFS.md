@@ -28,6 +28,26 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-seventh handoff, 2026-12-09 (job session cc-warehouse-main-new-siblings: model-calls/ and precompact.json, 0.1.7)
+
+- **Claude Code 2.1.339 writes two new files beside a session** (#10228, Gavin's Q1: A in
+  cc-warehouse 4b728579): `subagents/model-calls/calls.jsonl.record` (17 on this Mac, 9,829
+  to 40,523 bytes) and `precompact.json` (2). The ticket 38 notice pinged once per session.
+- **Built (2e7f079, 2fbbb02):** `archive.copy_model_calls` (append rule, lands outside
+  `subagents/`), `archive.write_precompact` (latest plus `precompact-history/<sha12>.json`),
+  one `copy_session_extras` for the hook, sweep and stranded pass; the level-C fence
+  (`SUBAGENT_CHILD_COPIERS`); one alert per unknown name (`sidecar-alerted.json`); the
+  sweep's sidecar pass into every label folder; `--dry-run` names the sidecars.
+- **Checked:** 34 oracle tests in `tests/test_new_siblings_2026_12.py`, red first (23 of 29
+  failed); full suite on the 3090, 2,394 passed, 1 skipped. An independent read-only
+  sub-agent found no path that files the record as a session or sub-agent, and 3 defects
+  (a doubled audit-line prefix, a stranded refusal hiding written files from the build, a
+  name claimed while alerts were off), all fixed with tests in 2fbbb02.
+- **Known, not changed:** a session with two source `<uuid>/` dirs would flip
+  `precompact.json` between them (none live: both 2-label sessions have one source dir);
+  `ccw import --from` does not prune `model-calls/`. DESIGN 15, 2026-12-09, items 8 and 9.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-sixth handoff, 2026-12-02 (main session: two jobs started and closed, Finder reveal off)
 
 - **The 1 Dec and 2 Dec sweeps came in at 4 h 45 min and 4 h 42 min** (launch-agents/logs/ccw-sweep.log),

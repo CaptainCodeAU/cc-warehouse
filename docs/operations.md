@@ -531,6 +531,12 @@ child, so it cannot block the capture hook, and it is a no-op off macOS. The sam
 sentence also goes to the voice sink this machine already has configured. Turn it off
 with `[notify] desktop_alerts = false`.
 
+**Once per name, since 0.1.7.** An unknown name alerts once across ALL sessions: the
+names already announced are kept in `<warehouse>/sidecar-alerted.json` (recorded only
+while desktop alerts are on). Before 0.1.7, Claude Code's new `model-calls/` pinged once
+for each of 17 sessions. Each folder's `sidecars.json` and the audit log's one
+`unarchived-sibling` line per session are unchanged, and a refused copy still alerts.
+
 **Two figures, not one.** `N folder(s) with unarchived siblings` is a job for whoever
 adds a copier to `src/cc_warehouse/sidecars.py`. `M sidecar dir(s) without a
 transcript` is a property of `~/.claude`'s own layout and is expected to sit at a
@@ -546,7 +552,8 @@ monkeypatches `store.sha256_hex` to raise.
 
 **What the daily sweep now does extra.** A third pass over every session path,
 including the ones reported `skipped_unchanged`, mirroring `tool-results/` and
-`workflows/` into their session folders. It reads about 135 MB and writes nothing on a
+`workflows/` into their session folders (since 0.1.7 also `subagents/model-calls/` and
+`precompact.json`, into every label folder the catalog files the session under). It reads about 135 MB and writes nothing on a
 steady-state run; the archive grew about 135 MB once, on the back-fill.
 
 ## Real incident this session traced end to end (2026-09-01)
