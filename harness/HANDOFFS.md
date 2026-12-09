@@ -28,6 +28,30 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-eighth handoff, 2026-12-10 (job session cc-warehouse-main-combined-search: `ccw search`, 0.1.8 and 0.1.9)
+
+Engage record #8549 (Gavin's Q27.2: A, "One place to find any session from any machine").
+`ccw search` is a read-only SQLite FTS5 index in the warehouse folder over every
+configured machine's archive root, reached through read-only view shares it mounts for
+the run and unmounts after. Oracle tests first (24, then 27), built, reviewed by an
+independent sub-agent (2 real bugs found and fixed with tests), full suite on the 3090
+green in 4 shards before each release. Design and measurements: `contract/DESIGN.md`
+section 15, "2026-12-10 - `ccw search`", items 1 to 12.
+
+- 0.1.8 released (tag v0.1.8): release and gates workflows green, PyPI sha256 equal to
+  a local build for both files, frozen reinstall verified by `ccw doctor` and PEP 610.
+- First live run (the 3 box roots, Mac root skipped while `ccw-sweep` ran): 5,155
+  folders read in 12.8 min, index 54.3 MB. Two live findings, fixed as 0.1.9 the same
+  night: a quoted phrase was split into loose words (long sessions outranked the one
+  holding the phrase), and 2 of 3 unmounts failed after the long read (now retried and
+  checked by the mount point). Proof of the unmount fix: a scratch full read of one
+  share, then a clean unmount, exit 0.
+- Known answers: a phrase from an adminmbp session and one from an mlbox session each
+  returned exactly their session with the right machine; the mlbox key equals the
+  sha256 of the file on the share.
+- Left at this entry: the Mac root's first index (after the sweep), a Mac known answer,
+  and closing #8549; the job's captain's log entry carries them.
+
 ### Seventy-seventh handoff, 2026-12-09 (job session cc-warehouse-main-new-siblings: model-calls/ and precompact.json, 0.1.7)
 
 - **Claude Code 2.1.339 writes two new files beside a session** (#10228, Gavin's Q1: A in
