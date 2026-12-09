@@ -26,6 +26,7 @@ import re
 import socket
 import sqlite3
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -79,7 +80,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS msg USING fts5(
 
 _FOLDER_DAY_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-")
 _SNIPPET = "snippet(msg, 0, '[', ']', '...', 14)"
-_WORD_RE = re.compile(r"\S+")
 
 
 class SearchError(Exception):
@@ -154,18 +154,41 @@ def mount_share(url: str, path: Path) -> list[Path]:
     return sorted(_mount_points() - before)
 
 
-def unmount_share(path: Path) -> bool:
-    """Unmount one mount point this run mounted. True on success."""
-    try:
-        done = subprocess.run(
-            ["diskutil", "unmount", str(path)],
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+# How many times, and how many seconds apart, an unmount is tried. Measured
+# 10 Dec 2026: after a long read of a share, `diskutil unmount` failed for 2 of
+# 3 shares and one that reported success was still mounted afterwards, while
+# the same unmounts succeeded every time a few minutes later and in a short
+# replay. Something briefly holds a share a long read has just used, so the
+# unmount waits and tries again, and success is judged by the mount point
+# being gone, never by the exit code alone.
+UNMOUNT_TRIES = 6
+UNMOUNT_WAIT_SECONDS = 5.0
+
+
+def unmount_share(path: Path) -> str | None:
+    """Unmount one mount point this run mounted. None once it is gone;
+    otherwise diskutil's own words from the last try."""
+    reason = "not tried"
+    for attempt in range(UNMOUNT_TRIES):
+        if attempt:
+            time.sleep(UNMOUNT_WAIT_SECONDS)
+        try:
+            done = subprocess.run(
+                ["diskutil", "unmount", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            reason = " ".join((done.stdout + " " + done.stderr).split()) or (
+                f"diskutil exit {done.returncode}"
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+        if not os.path.ismount(path):
+            return None
+        reason = f"still mounted after diskutil said: {reason}"
+    return reason
 
 
 def _heartbeat(path: Path) -> str | None:
@@ -314,7 +337,9 @@ class RootReport:
     unchanged: int = 0
     removed: int = 0
     mounted: list[Path] = field(default_factory=lambda: list[Path]())
-    unmount_failed: list[Path] = field(default_factory=lambda: list[Path]())
+    unmount_failed: list[tuple[Path, str]] = field(
+        default_factory=lambda: list[tuple[Path, str]]()
+    )
     heartbeat: str | None = None
     failed: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
 
@@ -337,7 +362,7 @@ def update(
     *,
     rebuild: bool = False,
     mount: Callable[[str, Path], list[Path]] | None = None,
-    unmount: Callable[[Path], bool] | None = None,
+    unmount: Callable[[Path], str | None] | None = None,
 ) -> UpdateReport:
     """Bring the index up to date with every configured root.
 
@@ -447,7 +472,7 @@ def _update_root(
     rep: RootReport,
     keys: _CatalogKeys,
     do_mount: Callable[[str, Path], list[Path]],
-    do_unmount: Callable[[Path], bool],
+    do_unmount: Callable[[Path], str | None],
 ) -> None:
     now = _now()
     conn.execute(
@@ -482,8 +507,9 @@ def _update_root(
         rep.failed.append(("(index)", f"{type(exc).__name__}: {exc}"))
     finally:
         for point in rep.mounted:
-            if not do_unmount(point):
-                rep.unmount_failed.append(point)
+            problem = do_unmount(point)
+            if problem is not None:
+                rep.unmount_failed.append((point, problem))
 
 
 @dataclass(frozen=True)
@@ -734,15 +760,21 @@ def _clean(text: object) -> str:
 
 
 def _phrases(query: Query) -> list[str]:
-    """One FTS5 phrase per plain word, each quoted so punctuation and FTS
-    keywords are matched as text."""
-    # A word with no letter or digit (`?`, `&`, a dash) holds no FTS5 token,
-    # so as its own phrase it would match nothing and empty every session
-    # search; it is dropped, as the tokenizer drops it inside a word.
-    tokens = [t for w in query.words for t in _WORD_RE.findall(w) if any(c.isalnum() for c in t)]
-    if not tokens:
+    """One FTS5 phrase per argument, quoted so punctuation and FTS keywords
+    are matched as text. The shell already groups a quoted phrase into one
+    argument, so `ccw search "clean-up of check 4"` asks for those words in
+    that order, and `ccw search zebra hay` for both words anywhere.
+
+    Measured 10 Dec 2026 on the real index: splitting a quoted phrase into
+    loose words let long sessions full of "of" and "4" outrank the one
+    session that holds the phrase."""
+    # An argument with no letter or digit (`?`, `&`, a dash) holds no FTS5
+    # token, so as its own phrase it would match nothing and empty every
+    # session search; it is dropped, as the tokenizer drops it inside a word.
+    kept = [" ".join(w.split()) for w in query.words if any(c.isalnum() for c in w)]
+    if not kept:
         raise SearchError("nothing to search for: give at least one word with a letter or digit")
-    return ['"' + t.replace('"', '""') + '"' for t in tokens]
+    return ['"' + w.replace('"', '""') + '"' for w in kept]
 
 
 def find_sessions(conn: sqlite3.Connection, query: Query) -> tuple[list[SessionHit], int]:

@@ -22,6 +22,13 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.9 - 2026-12-10
+
+A patch release for `ccw search`, from its first live run the same night. Nothing else changes: no rendered output, manifest, config key, archive layout, sweep flag or exit code.
+
+- **A quoted argument is a phrase.** `ccw search "clean-up of check 4"` now asks for those words in that order; separate arguments are each required anywhere in the session. In 0.1.8 every word was loose, so long sessions full of common words outranked the one holding the phrase (measured on the real index).
+- **Unmounting a share the update mounted tries again and checks it worked.** In the first live run, after a long read, `diskutil unmount` failed for 2 of 3 shares and one that reported success stayed mounted; the same unmounts succeeded minutes later. The update now tries up to 6 times, 5 seconds apart, counts a share as unmounted only when its mount point is gone, and prints diskutil's own words when it is not.
+
 ### 0.1.8 - 2026-12-10
 
 A feature release: one new verb, `ccw search`, and new optional config tables. Default rendered output is byte-identical to 0.1.7 (`tests/golden/matrix-anchor` untouched), no manifest key and no `renderer_version` bump, so no corpus re-render. Existing config keys, `ccw sweep`'s flags and exit codes, the archive layout and marker, the heartbeat fields and the `Uncaptured: <N> session` prefix are unchanged, so no other machine needs it.

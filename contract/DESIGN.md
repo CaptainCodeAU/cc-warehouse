@@ -2805,3 +2805,10 @@ Decision:
 11. Reviewed by an independent sub-agent before release: 2 real bugs (a punctuation-only
    word emptied a session search; a removed machine's rows stayed forever) and the mount
    bookkeeping were fixed, each with a test; the rest is items 4 and 6 above.
+12. Amended the same night from the first live run (0.1.9). Each ARGUMENT is one FTS5
+   phrase: the shell already groups a quoted phrase, and splitting it into loose words
+   let long sessions full of "of" and "4" outrank the one session holding it (measured on
+   the real index). Separate arguments are each required anywhere in the session. And an
+   unmount is tried up to 6 times, 5 s apart, and succeeds only when the mount point is
+   gone: after a long read, `diskutil unmount` failed for 2 of 3 shares and one that
+   reported success stayed mounted, while the same unmounts succeeded minutes later.

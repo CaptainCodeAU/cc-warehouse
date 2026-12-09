@@ -3033,8 +3033,10 @@ def _search_update(config: Config, *, rebuild: bool) -> int:
         for name, why in root.failed:
             print(f"search: FAILED {root.machine} {name}: {why}", file=sys.stderr)
         mounted = " (mounted for this run, then unmounted)" if root.mounted else ""
-        for point in root.unmount_failed:
-            print(f"search: {root.machine}: could not unmount {point}", file=sys.stderr)
+        for point, problem in root.unmount_failed:
+            print(
+                f"search: {root.machine}: could not unmount {point}: {problem}", file=sys.stderr
+            )
         print(
             f"search: {root.machine}: {root.folders} folder(s), {root.read} read,"
             f" {root.unchanged} unchanged, {root.removed} removed,"

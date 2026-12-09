@@ -403,10 +403,10 @@ def test_mount_url_is_used_and_only_what_was_mounted_is_unmounted(
         staged.rename(path)
         return [path]
 
-    def fake_unmount(path: Path) -> bool:
+    def fake_unmount(path: Path) -> str | None:
         calls.append(("unmount", str(path)))
         path.rename(staged)
-        return True
+        return None
 
     monkeypatch.setattr(search, "mount_share", fake_mount)
     monkeypatch.setattr(search, "unmount_share", fake_unmount)
@@ -472,9 +472,9 @@ def test_a_share_mounted_under_another_name_is_still_unmounted(
         elsewhere.mkdir()
         return [elsewhere]
 
-    def fake_unmount(path: Path) -> bool:
+    def fake_unmount(path: Path) -> str | None:
         unmounted.append(path)
-        return True
+        return None
 
     monkeypatch.setattr(search, "mount_share", fake_mount)
     monkeypatch.setattr(search, "unmount_share", fake_unmount)
@@ -485,3 +485,82 @@ def test_a_share_mounted_under_another_name_is_still_unmounted(
     assert update.code == 1
     assert "not reachable" in update.out
     assert unmounted == [elsewhere]
+
+
+def test_unmount_retries_and_judges_by_the_mount_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live finding, 10 Dec 2026: after a long read, `diskutil unmount` failed
+    for 2 of 3 shares and one that reported success stayed mounted. The unmount
+    tries again, and only a mount point that is gone counts as unmounted."""
+    import subprocess
+
+    from cc_warehouse import search
+
+    monkeypatch.setattr(search, "UNMOUNT_WAIT_SECONDS", 0.0)
+    point = tmp_path / "share"
+    point.mkdir()
+    state = {"calls": 0, "mounted": 1, "succeed_on": 3}
+
+    def fake_run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        state["calls"] += 1
+        if state["calls"] < state["succeed_on"]:
+            return subprocess.CompletedProcess(args, 1, "", "Resource busy")
+        if state["succeed_on"] > 0:
+            state["mounted"] = 0
+        return subprocess.CompletedProcess(args, 0, "Unmount successful", "")
+
+    def fake_ismount(_path: object) -> bool:
+        return bool(state["mounted"])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(os.path, "ismount", fake_ismount)
+    assert search.unmount_share(point) is None
+    assert state["calls"] == 3
+
+    # exit 0 every time, but the mount point never goes: a failure, with words
+    state.update(calls=0, mounted=1, succeed_on=0)
+    problem = search.unmount_share(point)
+    assert problem is not None and "still mounted" in problem
+    assert state["calls"] == search.UNMOUNT_TRIES
+
+
+def test_a_failed_unmount_is_reported_with_its_reason(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cc_warehouse import search
+
+    away = tmp_path / "away-root"
+    staged = mark_archive(tmp_path / "staged")
+    _folder(staged, "widget", UUID_A, _session(UUID_A, "zebracorn", "ok"))
+
+    def fake_mount(url: str, path: Path) -> list[Path]:
+        del url
+        staged.rename(path)
+        return [path]
+
+    monkeypatch.setattr(search, "mount_share", fake_mount)
+
+    def busy(_path: Path) -> str | None:
+        return "Resource busy"
+
+    monkeypatch.setattr(search, "unmount_share", busy)
+    _write_config(
+        ccw_env, {"away": {"path": str(away), "mount": "smb://someone@example.invalid/away"}}
+    )
+    update = run_cli(["search", "--update"])
+    assert update.code == 1
+    assert "could not unmount" in update.err and "Resource busy" in update.err
+
+
+def test_a_quoted_argument_is_a_phrase(two_roots: tuple[Path, Path]) -> None:
+    """Live finding, 10 Dec 2026: a quoted phrase split into loose words let
+    long sessions full of common words outrank the one holding the phrase."""
+    assert run_cli(["search", "--update"]).code == 0
+    in_order = run_cli(["search", "zebracorn config"])
+    assert "alpha" in in_order.out, in_order.out
+    assert "beta" not in in_order.out
+    out_of_order = run_cli(["search", "config zebracorn"])
+    assert "alpha" not in out_of_order.out
+    loose = run_cli(["search", "config", "zebracorn"])
+    assert "alpha" in loose.out
