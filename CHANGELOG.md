@@ -22,6 +22,14 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.8 - 2026-12-10
+
+A feature release: one new verb, `ccw search`, and new optional config tables. Default rendered output is byte-identical to 0.1.7 (`tests/golden/matrix-anchor` untouched), no manifest key and no `renderer_version` bump, so no corpus re-render. Existing config keys, `ccw sweep`'s flags and exit codes, the archive layout and marker, the heartbeat fields and the `Uncaptured: <N> session` prefix are unchanged, so no other machine needs it.
+
+- **`ccw search WORDS...` finds a session by the words in it, across every machine's archive (#8549).** One FTS5 index, `<root>/search.sqlite` in the warehouse folder, over every `[search.roots.<machine>]` table's `path` (with none: `archive_root`, named by this machine's host name). Each hit names the machine, the project label, the date, an `s:` key, the title and a snippet; `--messages` lists matching messages with role and time. A session matches when every word appears in it. Filters: `--machine`, `--project`, `--since`/`--until`, `--limit`, `--all` (hidden sessions, marked `[hidden]`), `--fts` (raw FTS5 syntax; a syntax error is a plain `Error:`, exit 2). Indexed: user prompts, assistant text and the title; not tool output or sub-agents.
+- **`ccw search --update` refreshes the index, reading only what changed.** It opens a session JSONL only when its size or modification time changed, through the read pool (16 threads), drops rows of folders gone from a root and of machines no config names any more, and prints one line per root with the root's last sweep time. A root with no archive root marker is named, keeps its rows and the update exits 1; every later search names it. A `mount` URL is mounted for the run (macOS `mount volume`, Keychain login) and exactly what that run mounted is unmounted. This machine's own root is skipped while `ccw sweep` runs. `--update --rebuild` reads everything again. Nothing is written under any archive root.
+- **Hits on this machine's own archive carry the catalog's `s:` key**, so `ccw render --session s:<key>` works on them; other machines' hits carry the first 12 hex of the JSONL's sha256.
+
 ### 0.1.7 - 2026-12-09
 
 A patch release: default rendered output is byte-identical to 0.1.6 (`tests/golden/matrix-anchor` untouched), no manifest key and no `renderer_version` bump, so no corpus re-render. Config keys, exit codes and the `Uncaptured: <N> session` prefix are unchanged.
