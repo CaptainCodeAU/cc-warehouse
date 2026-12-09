@@ -206,6 +206,12 @@ TOOL_RESULTS_DIR = sidecars.TOOL_RESULTS_DIR
 WORKFLOWS_DIR = sidecars.WORKFLOWS_DIR
 CUSTOM_TITLE_FILE = sidecars.CUSTOM_TITLE_FILE
 CLASSIFIER_ERROR_FILE = sidecars.CLASSIFIER_ERROR_FILE
+PRECOMPACT_FILE = sidecars.PRECOMPACT_FILE
+MODEL_CALLS_DIR = sidecars.MODEL_CALLS_DIR
+# Every version of `precompact.json` this archive has seen, content-addressed
+# (`<sha12>.json`, the `_memory-history` pattern). Not in GENERATED_NAMES (R4).
+PRECOMPACT_HISTORY_DIR = "precompact-history"
+_PRECOMPACT_VERSION_HEX = 12
 _META = "meta.json"
 
 # The per-session anomaly record (ticket 38), and it is a NOTICE FILE rather
@@ -277,6 +283,16 @@ COPIERS = {
     WORKFLOWS_DIR: "copy_companion_dir",
     CUSTOM_TITLE_FILE: "write_custom_title",
     CLASSIFIER_ERROR_FILE: "write_session_file",
+    PRECOMPACT_FILE: "write_precompact",
+}
+
+# The same fence one level down (2026-12-09, record #10228): every non-`agent-`
+# name `sidecars.SUBAGENT_CHILD_PATTERN` accepts under `subagents/` maps to what
+# copies it. `workflows/` holds Workflow-tool sub-agents, carried by the
+# sub-agent writer; `model-calls/` is NOT a sub-agent and has its own copier.
+SUBAGENT_CHILD_COPIERS = {
+    WORKFLOWS_DIR: "write_subagent",
+    MODEL_CALLS_DIR: "copy_model_calls",
 }
 
 # Where a payload that is NOT a session lives (ticket 25.6). Reserved in
@@ -1368,6 +1384,125 @@ def write_session_file(session_dir: Path, name: str, data: bytes) -> bool:
     if name not in sidecars.PLAIN_FILES:
         raise ValueError(f"{name!r} is not a plain-file sidecar")
     return store.write_if_changed(session_dir / name, data)
+
+
+def write_precompact(session_dir: Path, data: bytes) -> bool:
+    """Keep one copy of `precompact.json`: the latest beside the transcript, and
+    this version under `precompact-history/<sha12>.json`. Returns True when
+    either was written.
+
+    The file is a compaction Claude Code has computed and not yet applied, and
+    it is removed once applied, so the only chance to keep a version is the pass
+    that sees it. Bytes that do not parse as JSON are a rewrite caught mid-way:
+    nothing is written, and the next pass picks up the finished file.
+
+    The history is `write_if_absent`, so a version once kept is never rewritten;
+    a `refused` there means two payloads share a 12-hex name, and it is raised
+    as ValueError for the caller to log (R5, F6). No manifest key, so no
+    re-render (the classifier precedent).
+    """
+    try:
+        json.loads(data)
+    except ValueError:
+        return False
+    name = store.sha256_hex(data)[:_PRECOMPACT_VERSION_HEX] + ".json"
+    history = session_dir / PRECOMPACT_HISTORY_DIR
+    make_below(session_dir, history)
+    outcome = store.write_if_absent(history / name, data)
+    if outcome == "refused":
+        raise ValueError(f"{PRECOMPACT_HISTORY_DIR}/{name} holds different bytes")
+    latest = store.write_if_changed(session_dir / PRECOMPACT_FILE, data)
+    return latest or outcome == "wrote"
+
+
+def copy_model_calls(session_dir: Path, source_dir: Path) -> SidecarCopy:
+    """Mirror `subagents/model-calls/` into `<session folder>/model-calls/`.
+
+    NOT under the archive's `subagents/`: its lines carry
+    `agentId: "model-calls"`, so anything that walked that tree as sub-agents
+    would file it as one. Here it is opaque bytes.
+
+    THE RECORD GROWS while its session runs (3 lines per model call), so the
+    rule is the sub-agent growth rule, not `write_if_absent`: absent is
+    written; the same bytes are unchanged; a LONGER file whose first
+    <archived bytes> hash to the archived copy replaces it (R1: the hash
+    decides, size only picks which bytes to hash); anything else is refused
+    and left alone (R5), for the caller to record (F6).
+    """
+    destination = session_dir / MODEL_CALLS_DIR
+    try:
+        candidates = sorted(source_dir.rglob("*"))
+    except OSError as exc:
+        return SidecarCopy(errors=(f"{source_dir.name}: {type(exc).__name__}: {exc}",))
+    written = unchanged = 0
+    refused: list[str] = []
+    errors: list[str] = []
+    for source in candidates:
+        relative = source.relative_to(source_dir)
+        if any(part in sidecars.IGNORED for part in relative.parts):
+            continue
+        try:
+            if not source.is_file():
+                continue
+            outcome = _grow_one(destination, relative, source.read_bytes())
+        except (OSError, ValueError) as exc:  # noqa: PERF203 - R10: name it and carry on
+            errors.append(f"{relative.as_posix()}: {type(exc).__name__}: {exc}")
+            continue
+        if outcome == "wrote":
+            written += 1
+        elif outcome == "unchanged":
+            unchanged += 1
+        else:
+            refused.append(relative.as_posix())
+    return SidecarCopy(written, unchanged, tuple(refused), tuple(errors))
+
+
+def copy_session_extras(session_dir: Path, sidecar_dir: Path) -> SidecarCopy:
+    """The two 2026-12-09 siblings, for one session: `subagents/model-calls/`
+    and `precompact.json` (record #10228). ONE implementation the hook, the
+    sweep and the stranded pass all call (R9). Refused names come back as
+    `model-calls/<rel>`, the same prefix shape the other copiers use, so the
+    caller folds them into its notice and its audit log unchanged."""
+    written = unchanged = 0
+    refused: list[str] = []
+    errors: list[str] = []
+    calls = sidecar_dir / SUBAGENTS_DIR / MODEL_CALLS_DIR
+    if calls.is_dir():
+        copied = copy_model_calls(session_dir, calls)
+        written += copied.written
+        unchanged += copied.unchanged
+        refused.extend(f"{MODEL_CALLS_DIR}/{item}" for item in copied.refused)
+        errors.extend(f"{MODEL_CALLS_DIR}/{item}" for item in copied.errors)
+    pending = sidecar_dir / PRECOMPACT_FILE
+    if pending.is_file():
+        try:
+            if write_precompact(session_dir, pending.read_bytes()):
+                written += 1
+            else:
+                unchanged += 1
+        except (OSError, ValueError) as exc:
+            errors.append(f"{PRECOMPACT_FILE}: {type(exc).__name__}: {exc}")
+    return SidecarCopy(written, unchanged, tuple(refused), tuple(errors))
+
+
+def _grow_one(destination_dir: Path, relative: Path, data: bytes) -> str:
+    """`_write_one` with the append rule in place of `write_if_absent`."""
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"a sidecar path may not escape its session folder: {relative}")
+    target = destination_dir / relative
+    make_below(destination_dir.parent, target.parent)
+    try:
+        held = target.read_bytes()
+    except FileNotFoundError:
+        return store.write_if_absent(target, data)
+    except OSError:
+        return "refused"  # cannot tell what is there: never overwrite it
+    if held == data:
+        return "unchanged"
+    if len(data) > len(held) and store.sha256_hex(data[: len(held)]) == store.sha256_hex(held):
+        store.atomic_write(target, data)
+        return "wrote"
+    return "refused"
 
 
 def custom_title_record(session_dir: Path) -> dict[str, object]:
@@ -2825,6 +2960,11 @@ NOT_FOLDER_CONTENT_WRITERS = frozenset({
     "write_not_a_session",
     "write_history_snapshot",
     "write_session_file",
+    # 2026-12-09 (record #10228): no manifest key, so nothing the deep half
+    # re-hashes changes when these write.
+    "write_precompact",
+    "copy_model_calls",
+    "copy_session_extras",
     "write_session_folder",
     "write_project_files",
     "write_project_file",

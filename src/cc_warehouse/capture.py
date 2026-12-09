@@ -8,6 +8,7 @@ read-decide-store-record critical section so N concurrent captures of one sessio
 exactly one object, one row, and one `stored` event (F3/R14).
 """
 
+import json
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
@@ -612,6 +613,12 @@ def _archive_sidecars_of(
             archive.write_session_file(parent, name, source.read_bytes())
         except OSError as exc:
             log_sidecar_trouble(config, session_uuid, "error", name, str(exc))
+    extras = archive.copy_session_extras(parent, directory)
+    refused.extend(extras.refused)
+    for item in extras.refused:
+        log_sidecar_trouble(config, session_uuid, "refused", item.split("/", 1)[0], item)
+    for item in extras.errors:
+        log_sidecar_trouble(config, session_uuid, "error", item.split("/", 1)[0], item)
     return tuple(refused)
 
 
@@ -816,18 +823,43 @@ def announce_sidecar_anomaly(
     next sweep - not a prefix, so not a truncated write. Data that exists and that
     the archive is declining to hold is exactly what ruling (e) exists to surface.
 
-    THE CALLER OWNS THE DEDUP. Both call sites reach here only when the session's
-    notice file CHANGED, so this fires at most once per new anomaly and can never
-    become a daily nag (the ticket 24.7 lesson).
+    THE CALLER OWNS THE PER-SESSION DEDUP. Both call sites reach here only when
+    the session's notice file CHANGED, so this fires at most once per new anomaly
+    and can never become a daily nag (the ticket 24.7 lesson). Since 2026-12-09 an
+    unknown NAME also interrupts only once across all sessions
+    (`claim_unalerted_names`); the audit log still gets its line per session.
 
     Every sink is best-effort and none may raise into capture (DESIGN 12).
     """
     short = (session_uuid or "")[:8]
     where = short or fallback
+    names = (*scan.unknown, *scan.unknown_inside_subagents)
+    try:
+        if names:
+            # The audit log keeps ONE LINE PER SESSION, in this exact wording:
+            # it is what happened, and it is counted afterwards. Only a refusal
+            # skips it here, because a refusal already has its own `refused`
+            # line from `log_sidecar_trouble`.
+            notify.append_log(
+                config,
+                {
+                    "at": datetime.now(UTC).isoformat(),
+                    "status": "unarchived-sibling",
+                    "session": short or None,
+                    "project": None,
+                    "message": f"unarchived sibling(s) beside {where}: {', '.join(names)}",
+                    "elapsed_ms": None,
+                },
+            )
+    except Exception:  # noqa: BLE001 - a signal never fails a capture (DESIGN 12)
+        return
+    fresh = claim_unalerted_names(config, names) if names else ()
     parts: list[str] = []
-    if scan.has_anomaly:
-        names = ", ".join((*scan.unknown, *scan.unknown_inside_subagents))
-        parts.append(f"unarchived sibling(s) beside {where}: {names}. Add a copier in sidecars.py.")
+    if fresh:
+        parts.append(
+            f"unarchived sibling(s) beside {where}: {', '.join(fresh)}."
+            " Add a copier in sidecars.py."
+        )
     if refused:
         parts.append(
             f"sidecar(s) beside {where} refused, a different file already holds that name:"
@@ -837,27 +869,52 @@ def announce_sidecar_anomaly(
         return
     sentence = "cc-warehouse: " + " ".join(parts)
     try:
-        if scan.has_anomaly:
-            # Only the UNKNOWN-sibling half logs here. A refusal already has its
-            # own `refused` line from `log_sidecar_trouble`, and logging it twice
-            # would make the audit log disagree with itself about how many
-            # happened.
-            names = ", ".join((*scan.unknown, *scan.unknown_inside_subagents))
-            notify.append_log(
-                config,
-                {
-                    "at": datetime.now(UTC).isoformat(),
-                    "status": "unarchived-sibling",
-                    "session": short or None,
-                    "project": None,
-                    "message": f"unarchived sibling(s) beside {where}: {names}",
-                    "elapsed_ms": None,
-                },
-            )
         notify.alert(config, "cc-warehouse", sentence)
         notify.speak(config, sentence)
     except Exception:  # noqa: BLE001 - a signal never fails a capture (DESIGN 12)
         return
+
+
+# The names an unknown-sibling alert has already been raised for, across every
+# session (record #10228). In the warehouse folder, beside the catalog.
+ALERTED_NAMES_FILE = "sidecar-alerted.json"
+
+
+def claim_unalerted_names(config: Config, names: Sequence[str]) -> tuple[str, ...]:
+    """The names in `names` no alert has named yet, now recorded as named.
+
+    ONCE PER NAME, NOT ONCE PER SESSION (record #10228). Claude Code 2.1.339
+    started writing `model-calls/` beside every session that compacted, and the
+    per-session dedup (the notice compare) pinged once for each of 17 sessions
+    about one fact. The notice file per folder is unchanged; this only decides
+    whether to INTERRUPT.
+
+    The record starts empty, so a name copied today never alerts again anyway.
+    An unreadable record reads as empty (worst case: one extra ping, never a
+    missed one); a write that fails is swallowed (DESIGN 12), same worst case.
+    Two writers racing (hook and sweep) can also cost one extra ping, never a
+    lost one, so no lock is taken (R14: the race is harmless).
+    """
+    path = config.root / ALERTED_NAMES_FILE
+    seen: set[str] = set()
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            listed = cast(dict[str, object], loaded).get("names")
+            if isinstance(listed, list):
+                seen = {str(n) for n in cast(list[object], listed)}
+    except (OSError, ValueError):
+        seen = set()
+    fresh = tuple(dict.fromkeys(n for n in names if n not in seen))
+    if fresh:
+        body = {"schema": 1, "names": sorted(seen | set(fresh))}
+        try:
+            store.write_if_changed(
+                path, json.dumps(body, sort_keys=True, indent=2).encode("utf-8") + b"\n"
+            )
+        except OSError:
+            pass
+    return fresh
 
 
 def capture_transcript(

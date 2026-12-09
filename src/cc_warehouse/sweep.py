@@ -723,71 +723,47 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
     # `sidecars.json` claiming the anomaly forever. `write_sidecar_notice` is the
     # one that decides whether to write, and it already knows to leave a clean
     # session with no notice at all.
-    label = registry.derive_label(str(path.parent))
+    # EVERY LABEL the catalog files this session under, not the first one
+    # (record #10228). A session resumed from a second project dir is captured
+    # under both labels and has a folder under each; `LIMIT 1` refreshed one of
+    # them and left the other with stale copies and a stale notice forever.
+    labels = [registry.derive_label(str(path.parent))]
     try:
         conn = catalog.open_catalog(config.root)
         try:
-            row = conn.execute(
-                "SELECT p.label FROM session s JOIN project p ON p.id = s.project_id"
-                " WHERE s.session_uuid = ? LIMIT 1",
+            rows = conn.execute(
+                "SELECT DISTINCT p.label FROM session s JOIN project p ON p.id = s.project_id"
+                " WHERE s.session_uuid = ? ORDER BY p.label",
                 (parsed.session_uuid,),
-            ).fetchone()
+            ).fetchall()
         finally:
             conn.close()
-        if row:
-            label = str(row[0])
-        folder = archive.session_folder(
-            config.archive_root, label, parsed.session_uuid, config.archive_timezone
-        )
-        if folder is None:
+        if rows:
+            labels = [str(row[0]) for row in rows]
+        folders: list[Path] = []
+        for label in labels:
+            folder = archive.session_folder(
+                config.archive_root, label, parsed.session_uuid, config.archive_timezone
+            )
+            if folder is not None and folder not in folders:
+                folders.append(folder)
+        if not folders:
             # Reported only when there was something to do. A session with an
             # empty sidecar dir and no archive folder is not a problem worth a
             # line in a 24,000-item report.
             if not present and not scan.has_anomaly:
                 return None
             return ItemOutcome(path.name, "skipped-sidecars-no-parent", str(directory or path))
-        gathered_written, gathered_refused = _gather_external(config, folder, path, parsed)
-        refused: list[str] = list(gathered_refused)
-        written = gathered_written
-        assert directory is not None or not present  # `present` is empty without a dir
-        for name in present:
-            copied = archive.copy_companion_dir(folder, name, cast(Path, directory) / name)
-            written += copied.written
-            refused.extend(f"{name}/{item}" for item in copied.refused)
-            # THE AUDIT LOG, not only the report and the notice. The hook path has
-            # always logged these; this path did not, so the one real refusal on
-            # the operator's machine left `logs/capture.jsonl` empty while
-            # `sidecars.json` and `ccw doctor` both showed it (found 2026-09-08,
-            # by watching the live log with a control). The two records answer
-            # different questions: the notice says what is true NOW for one
-            # session, the log says what HAPPENED and when, across all of them,
-            # and only the log can be counted afterwards.
-            for item in copied.refused:
-                capture.log_sidecar_trouble(config, parsed.session_uuid, "refused", name, item)
-            for item in copied.errors:
-                capture.log_sidecar_trouble(config, parsed.session_uuid, "error", name, item)
-        if directory is not None:
-            title_file = directory / archive.CUSTOM_TITLE_FILE
-            if title_file.is_file():
-                try:
-                    if archive.write_custom_title(folder, title_file.read_bytes()):
-                        written += 1
-                except OSError as exc:
-                    capture.log_sidecar_trouble(
-                        config, parsed.session_uuid, "error", archive.CUSTOM_TITLE_FILE, str(exc)
-                    )
-            for plain in sorted(sidecars.PLAIN_FILES):
-                plain_file = directory / plain
-                if not plain_file.is_file():
-                    continue
-                try:
-                    if archive.write_session_file(folder, plain, plain_file.read_bytes()):
-                        written += 1
-                except OSError as exc:
-                    capture.log_sidecar_trouble(
-                        config, parsed.session_uuid, "error", plain, str(exc)
-                    )
-        changed = archive.write_sidecar_notice(folder, scan, refused)
+        written = 0
+        refused: list[str] = []
+        changed = False
+        for folder in folders:
+            one_written, one_refused, one_changed = _sidecars_into(
+                config, folder, path, parsed, directory, present, scan
+            )
+            written += one_written
+            refused.extend(item for item in one_refused if item not in refused)
+            changed = changed or one_changed
     except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
         return ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}")
 
@@ -796,10 +772,81 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
     if refused:
         return ItemOutcome(path.name, "refused-sidecar", ", ".join(refused))
     if written:
-        return ItemOutcome(path.name, "archived-sidecars", f"{written} file(s) -> {folder}")
+        where = ", ".join(str(folder) for folder in folders)
+        return ItemOutcome(path.name, "archived-sidecars", f"{written} file(s) -> {where}")
     if scan.has_anomaly:
         return ItemOutcome(path.name, "sidecar-anomaly", ", ".join(scan.unknown))
     return None
+
+
+def _sidecars_into(
+    config: Config,
+    folder: Path,
+    path: Path,
+    parsed: "parser.ParsedSession",
+    directory: Path | None,
+    present: "list[str]",
+    scan: "object",
+) -> tuple[int, list[str], bool]:
+    """Pass three's work for ONE archive folder of a session: its external
+    stores, its sidecar dirs, its flat files, the 2026-12-09 extras, then its
+    notice. Returns (written, refused, notice changed). Raises; the caller
+    turns that into one named error item (R10)."""
+    from cc_warehouse import archive, sidecars
+
+    assert isinstance(scan, sidecars.SidecarScan)
+    gathered_written, gathered_refused = _gather_external(config, folder, path, parsed)
+    refused: list[str] = list(gathered_refused)
+    written = gathered_written
+    assert directory is not None or not present  # `present` is empty without a dir
+    for name in present:
+        copied = archive.copy_companion_dir(folder, name, cast(Path, directory) / name)
+        written += copied.written
+        refused.extend(f"{name}/{item}" for item in copied.refused)
+        # THE AUDIT LOG, not only the report and the notice. The hook path has
+        # always logged these; this path did not, so the one real refusal on
+        # the operator's machine left `logs/capture.jsonl` empty while
+        # `sidecars.json` and `ccw doctor` both showed it (found 2026-09-08,
+        # by watching the live log with a control). The two records answer
+        # different questions: the notice says what is true NOW for one
+        # session, the log says what HAPPENED and when, across all of them,
+        # and only the log can be counted afterwards.
+        for item in copied.refused:
+            capture.log_sidecar_trouble(config, parsed.session_uuid, "refused", name, item)
+        for item in copied.errors:
+            capture.log_sidecar_trouble(config, parsed.session_uuid, "error", name, item)
+    if directory is not None:
+        title_file = directory / archive.CUSTOM_TITLE_FILE
+        if title_file.is_file():
+            try:
+                if archive.write_custom_title(folder, title_file.read_bytes()):
+                    written += 1
+            except OSError as exc:
+                capture.log_sidecar_trouble(
+                    config, parsed.session_uuid, "error", archive.CUSTOM_TITLE_FILE, str(exc)
+                )
+        for plain in sorted(sidecars.PLAIN_FILES):
+            plain_file = directory / plain
+            if not plain_file.is_file():
+                continue
+            try:
+                if archive.write_session_file(folder, plain, plain_file.read_bytes()):
+                    written += 1
+            except OSError as exc:
+                capture.log_sidecar_trouble(config, parsed.session_uuid, "error", plain, str(exc))
+        extras = archive.copy_session_extras(folder, directory)
+        written += extras.written
+        refused.extend(extras.refused)
+        for item in extras.refused:
+            capture.log_sidecar_trouble(
+                config, parsed.session_uuid, "refused", item.split("/", 1)[0], item
+            )
+        for item in extras.errors:
+            capture.log_sidecar_trouble(
+                config, parsed.session_uuid, "error", item.split("/", 1)[0], item
+            )
+    changed = archive.write_sidecar_notice(folder, scan, refused)
+    return written, refused, changed
 
 
 def _session_keyed_ids(walk_root: Path) -> frozenset[str]:
@@ -1031,6 +1078,14 @@ def _archive_one_stranded(
                     folder, plain, plain_file.read_bytes()
                 ):
                     written += 1
+            extras = archive.copy_session_extras(folder, stranded)
+            written += extras.written
+            if extras.refused or extras.errors:
+                return ItemOutcome(
+                    stranded.name,
+                    "refused-sidecar",
+                    ", ".join((*extras.refused, *extras.errors)),
+                )
             if written:
                 return ItemOutcome(
                     stranded.name, "archived-sidecars", f"{written} file(s) -> {folder}"
@@ -1281,10 +1336,12 @@ def _plan_sidecars(config: Config, walk_root: Path, wanted: "list[Path]") -> lis
         if not _sidecar_candidate(path, names, keyed):
             continue
         directory = path.parent / (path.stem if path.stem in names else path.name.split(".", 1)[0])
-        file_names = {sidecars.CUSTOM_TITLE_FILE, *sidecars.PLAIN_FILES}
+        file_names = {sidecars.CUSTOM_TITLE_FILE, sidecars.PRECOMPACT_FILE, *sidecars.PLAIN_FILES}
         dir_names = sidecars.SESSION_SIDECARS - {"subagents"} - file_names
         present = [name for name in sorted(dir_names) if (directory / name).is_dir()]
         present.extend(name for name in sorted(file_names) if (directory / name).is_file())
+        if (directory / sidecars.SUBAGENTS_DIR / sidecars.MODEL_CALLS_DIR).is_dir():
+            present.append(sidecars.MODEL_CALLS_DIR)
         if present:
             outcomes.append(
                 ItemOutcome(path.name, "would-archive-sidecars", ", ".join(present))

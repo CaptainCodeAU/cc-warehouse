@@ -802,7 +802,11 @@ def _run_sweep(args: Sequence[str]) -> int:
             print(f"sweep failed: {outcome.item}: {detail}", file=sys.stderr)
         if not quiet:
             for outcome in planned.outcomes:
-                if outcome.action.startswith("would-"):
+                if outcome.action == "would-archive-sidecars" and outcome.detail:
+                    # Which sidecars, so a dry run can be checked against a census
+                    # of the source tree (record #10228).
+                    print(f"  {outcome.action}: {outcome.item} ({outcome.detail})")
+                elif outcome.action.startswith("would-"):
                     print(f"  {outcome.action}: {outcome.item}")
             would_store = sum(1 for o in planned.outcomes if o.action == "would-store")
             # Sub-agents never get a catalog row, so they are never "known":

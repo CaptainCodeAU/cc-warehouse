@@ -312,6 +312,7 @@ WALKERS: dict[tuple[str, str], str] = {
     ("store.py", "verify_walk"): "the vault's objects/, not the source tree",
     ("capture.py", "_archive_subagents_of"): "one session's own subagents/ dir",
     ("archive.py", "_mirror_tree"): "one session's own companion dir, copied",
+    ("archive.py", "copy_model_calls"): "one session's own subagents/model-calls/ dir, copied",
     ("archive.py", "_companion_files"): "one companion dir inside an archive folder",
     ("archive.py", "stray_temp_files"): "a folder inside the archive",
     ("archive.py", "_files"): "one session's own <uuid>/ dirs and stores",

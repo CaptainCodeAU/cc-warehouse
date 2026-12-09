@@ -69,19 +69,37 @@ CUSTOM_TITLE_FILE = "custom-title.json"
 CLASSIFIER_ERROR_FILE = "auto-mode-classifier-error.txt"
 # Flat files copied verbatim into the session folder with no manifest record.
 PLAIN_FILES = frozenset({CLASSIFIER_ERROR_FILE})
+# Found 2026-12-09 by the level-A notice (Claude Code 2.1.339, first written
+# 2026-12-08): a compaction Claude Code has computed but not yet applied
+# (record #10228). It exists ONLY while pending: rewritten through
+# `PRECOMPACT_TMP` and removed once applied. So `archive.write_precompact`
+# keeps the latest beside the transcript AND every distinct version under
+# `precompact-history/`, and skips a copy that does not parse yet. No manifest
+# key, the classifier precedent: kept, not shown.
+PRECOMPACT_FILE = "precompact.json"
+PRECOMPACT_TMP = f"{PRECOMPACT_FILE}.tmp"
 
 # Measured 2026-09-06 over all 1,196 real `<uuid>/` dirs: these three plus
 # `.DS_Store` were the only children that existed THEN. `CUSTOM_TITLE_FILE`
 # is a fourth, confirmed real on 2026-09-10 - the measurement above is
 # historical, not a claim that nothing has been added since.
 SESSION_SIDECARS = frozenset(
-    {SUBAGENTS_DIR, TOOL_RESULTS_DIR, WORKFLOWS_DIR, CUSTOM_TITLE_FILE, *PLAIN_FILES}
+    {
+        SUBAGENTS_DIR,
+        TOOL_RESULTS_DIR,
+        WORKFLOWS_DIR,
+        CUSTOM_TITLE_FILE,
+        PRECOMPACT_FILE,
+        *PLAIN_FILES,
+    }
 )
 
 # Skipped at EVERY depth, by the scan and by the copier alike. Finder writes one
 # of these into any folder a human browses, and the archive already holds 125 of
-# them inside session folders from before this rule existed.
-IGNORED = frozenset({".DS_Store"})
+# them inside session folders from before this rule existed. `PRECOMPACT_TMP` is
+# Claude Code's half-written rewrite of `precompact.json`: a scan that lands
+# mid-rewrite must not alert on it, and a copy of it would be a torn file.
+IGNORED = frozenset({".DS_Store", PRECOMPACT_TMP})
 
 # Project-dir children that are neither transcripts nor session sidecar dirs and
 # are still expected. `memory/` is Claude Code's per-project memory directory;
@@ -106,10 +124,32 @@ _JSONL_SUFFIX = ".jsonl"
 # entry as EXPECTED or ANOMALOUS. It never decides what a payload IS - that
 # stays `archive.is_subagent`, reading content. If the fence's rule is ever
 # widened to patterns, exempt this module by name on that ground.
-_SUBAGENT_CHILD_RE = re.compile(
+#
+# `model-calls/` joined on 2026-12-09 (record #10228): Claude Code 2.1.339's
+# request-replay record, `model-calls/calls.jsonl.record`, three JSONL lines per
+# model call, appended during a live session. Its lines carry
+# `agentId: "model-calls"`, so `archive.is_subagent` would say yes to them; it is
+# NOT a sub-agent and `archive.copy_model_calls` lands it outside the archive's
+# `subagents/`. Only `calls.jsonl.record` was measured inside it, so any other
+# child is still reported, as `model-calls/<name>`.
+#
+# THE FENCE ON THIS PATTERN (tests/test_new_siblings_2026_12.py): every bare
+# `^name$` alternative must be in SUBAGENT_CHILD_DIRS, and every name there must
+# have a copier in `archive.SUBAGENT_CHILD_COPIERS`. Accepting a name here
+# silences its alert, so it may only happen together with copying it.
+MODEL_CALLS_DIR = "model-calls"
+MODEL_CALLS_KNOWN = frozenset({"calls.jsonl.record"})
+SUBAGENT_CHILD_DIRS = frozenset({WORKFLOWS_DIR, MODEL_CALLS_DIR})
+SUBAGENT_CHILD_PATTERN = re.compile(
     r"^agent-[A-Za-z0-9_.-]+\.(?:jsonl|meta\.json|prefix\.json|forked-skill(?:\.marker)?\.json)$"
     rf"|^{WORKFLOWS_DIR}$"
+    rf"|^{MODEL_CALLS_DIR}$"
 )
+
+
+def subagent_child_is_known(name: str) -> bool:
+    """True when `name`, a child of `subagents/`, is a shape Claude Code writes there."""
+    return bool(SUBAGENT_CHILD_PATTERN.match(name))
 
 
 @dataclass(frozen=True)
@@ -187,8 +227,13 @@ def scan(transcript_path: Path, session_uuid: str | None) -> SidecarScan:
         nested = [
             entry.name
             for entry in _entries(directory / SUBAGENTS_DIR)
-            if entry.name not in IGNORED and not _SUBAGENT_CHILD_RE.match(entry.name)
+            if entry.name not in IGNORED and not subagent_child_is_known(entry.name)
         ]
+        nested.extend(
+            f"{MODEL_CALLS_DIR}/{entry.name}"
+            for entry in _entries(directory / SUBAGENTS_DIR / MODEL_CALLS_DIR)
+            if entry.name not in IGNORED and entry.name not in MODEL_CALLS_KNOWN
+        )
 
     return SidecarScan(
         directory, tuple(sorted(known)), tuple(sorted(unknown)), tuple(sorted(nested))

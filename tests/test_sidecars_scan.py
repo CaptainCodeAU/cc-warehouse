@@ -46,7 +46,8 @@ def test_the_known_sidecar_names_are_the_ones_measured_plus_custom_title() -> No
     child names: three of these plus `.DS_Store`. `custom-title.json` is a
     fourth name, confirmed real 2026-09-10 when it fired the level-A anomaly
     alert this module exists to raise. `auto-mode-classifier-error.txt` is a
-    fifth, seen 2026-10-24 and taken in 2026-11-02 the same way. The list is the
+    fifth, seen 2026-10-24 and taken in 2026-11-02 the same way; `precompact.json`
+    a sixth, 2026-12-09 (record #10228). The list is the
     product decision, so it is asserted rather than left implicit."""
     assert sidecars.SESSION_SIDECARS == frozenset(
         {
@@ -55,6 +56,7 @@ def test_the_known_sidecar_names_are_the_ones_measured_plus_custom_title() -> No
             "workflows",
             "custom-title.json",
             "auto-mode-classifier-error.txt",
+            "precompact.json",
         }
     )
 
