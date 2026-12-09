@@ -38,8 +38,10 @@ from cc_warehouse import (
     registry,
     reindex,
     relocate,
+    search,
     share,
     status,
+    store,
     sweep,
 )
 from cc_warehouse.config import (
@@ -75,6 +77,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("verify", "re-hash objects and cross-check the catalog"),
     ("archive", "build (or --verify) the archive-first tree at --to DIR"),
     ("reindex", "rebuild catalog.sqlite from the archive tree alone"),
+    ("search", "find sessions by words, across every machine's archive (--update)"),
     ("version", "print the ccw version"),
 )
 
@@ -2891,6 +2894,163 @@ def _run_reindex(args: Sequence[str]) -> int:
     return 1 if report.failed else 0
 
 
+_SEARCH_VALUE_FLAGS = frozenset(
+    {"--machine", "--project", "--since", "--until", "--limit", "--config"}
+)
+
+
+def _search_words(args: Sequence[str]) -> list[str]:
+    """The positional WORDS of `ccw search`: every argument that is not a flag
+    or a flag's value. A word that starts with `-` cannot be typed (the
+    unknown-flag check refuses it first), which `--fts` with quotes avoids."""
+    words: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg.startswith("-"):
+            name, separator, _value = arg.partition("=")
+            skip = name in _SEARCH_VALUE_FLAGS and not separator
+            continue
+        words.append(arg)
+    return words
+
+
+def _run_search(args: Sequence[str]) -> int:
+    """`ccw search WORDS...` and `ccw search --update [--rebuild]` (#8549).
+
+    Read-only on every archive root by construction: the only file this verb
+    writes is `<warehouse>/search.sqlite`, the disposable index."""
+    config = _load(args)
+    if "--update" in args:
+        return _search_update(config, rebuild="--rebuild" in args)
+    if "--rebuild" in args:
+        print("Error: --rebuild goes with --update", file=sys.stderr)
+        return 2
+    window, problem = _window_flags(args)
+    if problem:
+        print(f"Error: {problem}", file=sys.stderr)
+        return 2
+    limit_raw = _flag_value(args, "limit")
+    try:
+        limit = int(limit_raw) if limit_raw is not None else 20
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        print(f"Error: --limit {limit_raw!r} is not a whole number of at least 1", file=sys.stderr)
+        return 2
+    words = _search_words(args)
+    if not words:
+        print("Error: search needs WORDS (or --update to refresh the index)", file=sys.stderr)
+        return 2
+    query = search.Query(
+        words=tuple(words),
+        raw_fts="--fts" in args,
+        machine=_flag_value(args, "machine"),
+        project=_flag_value(args, "project"),
+        include_hidden="--all" in args,
+        limit=limit,
+        window=window,
+    )
+    try:
+        conn = search.open_index(config)
+    except search.SearchError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if "--messages" in args:
+            message_hits, total = search.find_messages(conn, query)
+            for hit in message_hits:
+                hidden = " [hidden]" if hit.hidden else ""
+                print(
+                    f"{hit.machine}  {hit.label}  {hit.day or '?'}  s:{hit.key}{hidden}"
+                    f"  {hit.role}  {search.local_time(hit.ts)}"
+                )
+                print(f"    {_one_line(hit.snippet, 160)}")
+            noun = "message"
+        else:
+            session_hits, total = search.find_sessions(conn, query)
+            for hit in session_hits:
+                hidden = " [hidden]" if hit.hidden else ""
+                title = f"  {_one_line(hit.title)}" if hit.title else ""
+                print(
+                    f"{hit.machine}  {hit.label}  {hit.day or '?'}  s:{hit.key}{hidden}"
+                    f"  ({hit.matches} match{'es' if hit.matches != 1 else ''}){title}"
+                )
+                print(f"    {_one_line(hit.snippet, 160)}")
+            noun = "session"
+        shown = min(total, limit)
+        print(f"search: {shown} of {total} matching {noun}{'s' if total != 1 else ''} shown")
+        for stale in search.stale_roots(conn, config):
+            seen = search.local_time(stale.last_ok) if stale.last_ok else "never"
+            print(
+                f"search: note: {stale.machine} was {stale.status.replace('-', ' ')} at the last"
+                f" update; its hits date from {seen}"
+            )
+    except search.SearchError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    return 0
+
+
+def _one_line(text: str, limit: int = 80) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
+
+
+def _search_update(config: Config, *, rebuild: bool) -> int:
+    """`ccw search --update`: refresh the index, one summary line per root."""
+    if not search.roots_of(config):
+        print(
+            "Error: nothing to search: set archive_root, or [search.roots.<machine>] tables"
+            " with a path each",
+            file=sys.stderr,
+        )
+        return 2
+    for problem in config.config_errors:
+        if problem.startswith("[search"):
+            print(f"search: config: {problem}", file=sys.stderr)
+    config.root.mkdir(parents=True, exist_ok=True)
+    if not store.acquire_lock(config.root, search.UPDATE_LOCK):
+        print("Error: another `ccw search --update` is running", file=sys.stderr)
+        return 1
+    try:
+        report = search.update(config, rebuild=rebuild)
+    finally:
+        store.release_lock(config.root, search.UPDATE_LOCK)
+    for root in report.roots:
+        swept = (
+            f"; last swept {search.local_time(root.heartbeat)}" if root.heartbeat else ""
+        )
+        if root.status == "sweep-running":
+            print(
+                f"search: {root.machine}: SKIPPED, ccw sweep is running over this machine's"
+                " own archive; its rows are kept from the last update"
+            )
+            continue
+        if root.status == "not-reachable":
+            print(
+                f"search: {root.machine}: not reachable at {root.path} (no archive root"
+                " marker there); its rows are kept from the last update"
+            )
+            continue
+        for name, why in root.failed:
+            print(f"search: FAILED {root.machine} {name}: {why}", file=sys.stderr)
+        mounted = " (mounted for this run, then unmounted)" if root.mounted else ""
+        if root.unmount_failed:
+            print(f"search: {root.machine}: could not unmount {root.path}", file=sys.stderr)
+        print(
+            f"search: {root.machine}: {root.folders} folder(s), {root.read} read,"
+            f" {root.unchanged} unchanged, {root.removed} removed,"
+            f" {len(root.failed)} failed{mounted}{swept}"
+        )
+    print(f"search: index {report.index}")
+    return 0 if report.ok and not any(r.unmount_failed for r in report.roots) else 1
+
+
 def _print_plan(plan: relocate.RelocatePlan, header: str) -> None:
     """One rendering of a relocate plan, shared by the dry-run and the apply path (R9)."""
     print(header)
@@ -3293,6 +3453,22 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         ),
         False,
     ),
+    "search": (
+        (
+            ("WORDS ...", "every word must appear (matched as plain words)"),
+            ("--messages", "list matching messages instead of sessions"),
+            ("--all", "include hidden sessions (warmups, empty starts)"),
+            ("--machine NAME", "only hits from this machine's archive"),
+            ("--project LABEL", "only hits from this project label"),
+            ("--since DATE", "only sessions from DATE onward (local day)"),
+            ("--until DATE", "only sessions up to DATE, inclusive"),
+            ("--limit N", "show at most N hits (default 20)"),
+            ("--fts", "read WORDS as raw SQLite FTS5 query syntax"),
+            ("--update", "refresh the index from every [search.roots] root, then stop"),
+            ("--rebuild", "with --update: read every folder again, not just changed ones"),
+        ),
+        False,
+    ),
     "version": ((("(no options)", "print the ccw version"),), False),
 }
 
@@ -3486,6 +3662,8 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_share(args)
     if verb == "relocate":
         return _run_relocate(args)
+    if verb == "search":
+        return _run_search(args[1:])
     # Unknown leading arg: a usage error, never a default-verb dispatch
     # (SPEC 2 DROP; test_unknown_verb_is_a_usage_error_not_a_dispatch).
     print(f"Error: unknown verb {verb!r}", file=sys.stderr)

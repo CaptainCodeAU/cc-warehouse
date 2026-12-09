@@ -436,6 +436,37 @@ build started. What to expect:
   check minus a day.
 - `ccw build` and `ccw archive --to ... --verify` by hand still check and hash everything.
 
+## Searching every machine's archive: `ccw search` (2026-12-10, #8549)
+
+`ccw search WORDS...` finds sessions by the words in them, across every archive root
+named in `[search.roots.<machine>]` (see `docs/reference-config.toml`), and prints the
+machine each hit came from. It reads only its index, `<root>/search.sqlite` in the
+warehouse folder; no share needs to be mounted to search.
+
+- **Refreshing the index:** `ccw search --update`. Per root it opens only the session
+  JSONL files whose size or modification time changed since the last update, drops the
+  rows of folders gone from the root, and prints one summary line per root with the
+  root's last sweep time (its `_heartbeat.json`). `--update --rebuild` reads every
+  folder again; a root that cannot be reached keeps its old rows even then.
+- **Shares:** a root whose `path` holds no `_archive-root.json` and has a `mount` URL is
+  mounted with macOS `mount volume` (the login comes from the Keychain), read, and
+  unmounted again in the same run. A share that was already mounted is left mounted. A
+  root that is still not there is reported as "not reachable", keeps its rows, and the
+  update exits 1; every later search names it in a "note:" line with the time its rows
+  date from.
+- **While the sweep runs:** `--update` never reads this machine's own `archive_root`
+  while `ccw sweep` holds its lock; it says so, keeps that root's rows and exits 1. Run
+  it again when the sweep is done.
+- **What is indexed:** user prompts, the assistant's text replies, and the session title.
+  Not tool calls, tool output or sub-agent transcripts. Hidden sessions (warmups, empty
+  starts) are indexed but listed only with `--all`, marked `[hidden]`.
+- **Keys:** a hit on this machine's own archive root prints the catalog's `s:` key, so
+  `ccw render --session s:<key>` works on it; a hit from another machine prints the
+  first 12 hex of its JSONL's sha256.
+- **Nothing is scheduled.** The index is refreshed only when someone runs `--update`.
+- The index is disposable: moving `search.sqlite` to the Trash and running `--update`
+  makes it again.
+
 ## "share away": a share mounted only for the sweep (2026-11-28)
 
 On a machine whose `archive_root` is a share mounted only while its sweep runs

@@ -191,6 +191,20 @@
 # Default inbox directory for `ccw import`.
 # inbox = "/home/you/cc-warehouse-inbox"
 
+# `ccw search` (#8549, 0.1.8): one table per machine whose archive root is
+# searched. The table's name is the machine name printed in every hit. With no
+# [search.roots.*] table at all, the one root searched is `archive_root`, named
+# by this machine's short host name. `path` is required; `mount` is optional: a
+# share URL `ccw search --update` mounts when `path` holds no archive root
+# marker, reads, then unmounts again (macOS `mount volume`, so the login comes
+# from the Keychain). Put real host and user names here, in your own config,
+# never in a repo. The index is <root>/search.sqlite.
+# [search.roots.this-mac]
+# path = "/Volumes/share/cc-warehouse-archive"
+# [search.roots.other-box]
+# path = "/Volumes/other-box-view"
+# mount = "smb://user@fileserver.example/other-box-view"
+
 # Per-project overrides. <id> is the STABLE registry id (see `ccw project show`),
 # never a label - a renamed project keeps the same id. Any [render]/[notify]/etc
 # table can be overridden per project this way; only the keys you name change,

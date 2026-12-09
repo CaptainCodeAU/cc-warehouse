@@ -129,6 +129,19 @@ class WebhookSink:
 
 
 @dataclass(frozen=True)
+class SearchRoot:
+    """One machine's archive root for `ccw search` (#8549, DESIGN 15 2026-12-10).
+
+    `machine` is the name every hit from this root is printed with. `mount` is an
+    optional share URL `ccw search --update` mounts when the root is not there,
+    and unmounts again afterwards; it lives only in the operator's own config."""
+
+    machine: str
+    path: Path
+    mount: str | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     root: Path
     skip_hook: bool = False
@@ -282,6 +295,9 @@ class Config:
     redact_patterns: tuple[str, ...] = ()
     relocate_roots: tuple[Path, ...] = ()
     inbox: Path | None = None
+    # `[search.roots.<machine>]` tables, in file order (#8549). Empty means "this
+    # machine's own archive_root, named by its host name", decided in search.py.
+    search_roots: tuple[SearchRoot, ...] = ()
     # Config files that EXIST but could not be read or parsed, and key-shape problems.
     # load_config stays best-effort (R5) so a capture never fails on a broken config;
     # apply-class commands consult this and refuse rather than treat a typo as "nothing
@@ -722,9 +738,37 @@ def load_config(
         render_tool_output_max_chars=_cap(render, flag_map, problems),
         redact_patterns=redact_patterns,
         relocate_roots=relocate_roots,
+        search_roots=_search_roots(merged, problems),
         config_errors=tuple(problems),
         inbox=Path(inbox_raw) if inbox_raw is not None else None,
     )
+
+
+def _search_roots(merged: Mapping[str, object], problems: list[str]) -> tuple[SearchRoot, ...]:
+    """`[search.roots.<machine>]` tables: `path` required, `mount` optional.
+
+    A table without a usable `path` is recorded and left out rather than guessed
+    at (R5): search is read-only, so a typo costs that root's hits, which the
+    problem line names, and never a write."""
+    roots_raw = _table(_table(merged, "search"), "roots")
+    found: list[SearchRoot] = []
+    for machine, raw in roots_raw.items():
+        if not isinstance(raw, dict):
+            problems.append(f"[search.roots.{machine}] is not a table")
+            continue
+        table = cast(dict[str, object], raw)
+        path_raw = _str_or_none(table.get("path"))
+        if path_raw is None:
+            problems.append(f"[search.roots.{machine}] has no path")
+            continue
+        found.append(
+            SearchRoot(
+                machine=machine,
+                path=Path(path_raw).expanduser(),
+                mount=_str_or_none(table.get("mount")),
+            )
+        )
+    return tuple(found)
 
 
 def _resolve_root(
