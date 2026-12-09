@@ -1457,32 +1457,32 @@ def copy_model_calls(session_dir: Path, source_dir: Path) -> SidecarCopy:
     return SidecarCopy(written, unchanged, tuple(refused), tuple(errors))
 
 
-def copy_session_extras(session_dir: Path, sidecar_dir: Path) -> SidecarCopy:
+def copy_session_extras(session_dir: Path, sidecar_dir: Path) -> dict[str, SidecarCopy]:
     """The two 2026-12-09 siblings, for one session: `subagents/model-calls/`
     and `precompact.json` (record #10228). ONE implementation the hook, the
-    sweep and the stranded pass all call (R9). Refused names come back as
-    `model-calls/<rel>`, the same prefix shape the other copiers use, so the
-    caller folds them into its notice and its audit log unchanged."""
-    written = unchanged = 0
-    refused: list[str] = []
-    errors: list[str] = []
+    sweep and the stranded pass all call (R9). Keyed by sidecar name, each
+    copy's items relative to it, the shape every other copier reports in, so
+    the callers log and fold them exactly as they do `tool-results/`.
+
+    Never raises for an unreadable source (R10): the error comes back in the
+    copy's `errors` for the caller to log, and the other sidecar still runs."""
+    out: dict[str, SidecarCopy] = {}
     calls = sidecar_dir / SUBAGENTS_DIR / MODEL_CALLS_DIR
-    if calls.is_dir():
-        copied = copy_model_calls(session_dir, calls)
-        written += copied.written
-        unchanged += copied.unchanged
-        refused.extend(f"{MODEL_CALLS_DIR}/{item}" for item in copied.refused)
-        errors.extend(f"{MODEL_CALLS_DIR}/{item}" for item in copied.errors)
+    try:
+        has_calls = calls.is_dir()
+    except OSError as exc:
+        out[MODEL_CALLS_DIR] = SidecarCopy(errors=(f"{type(exc).__name__}: {exc}",))
+        has_calls = False
+    if has_calls:
+        out[MODEL_CALLS_DIR] = copy_model_calls(session_dir, calls)
     pending = sidecar_dir / PRECOMPACT_FILE
-    if pending.is_file():
-        try:
-            if write_precompact(session_dir, pending.read_bytes()):
-                written += 1
-            else:
-                unchanged += 1
-        except (OSError, ValueError) as exc:
-            errors.append(f"{PRECOMPACT_FILE}: {type(exc).__name__}: {exc}")
-    return SidecarCopy(written, unchanged, tuple(refused), tuple(errors))
+    try:
+        if pending.is_file():
+            wrote = write_precompact(session_dir, pending.read_bytes())
+            out[PRECOMPACT_FILE] = SidecarCopy(written=int(wrote), unchanged=int(not wrote))
+    except (OSError, ValueError) as exc:
+        out[PRECOMPACT_FILE] = SidecarCopy(errors=(f"{type(exc).__name__}: {exc}",))
+    return out
 
 
 def _grow_one(destination_dir: Path, relative: Path, data: bytes) -> str:

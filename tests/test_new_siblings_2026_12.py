@@ -182,7 +182,10 @@ def notice(folder: Path) -> dict[str, object] | None:
     return cast(dict[str, object], json.loads(path.read_text("utf-8")))
 
 
-def recorder(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def recorder(monkeypatch: pytest.MonkeyPatch, *, alerts_on: bool = True) -> list[str]:
+    """Count alerts in-process. `notify.alert` is replaced, so turning desktop
+    alerts ON here pops nothing real; it only lets the per-name record run."""
+    monkeypatch.setenv("CCW_DESKTOP_ALERTS", "1" if alerts_on else "0")
     fired: list[str] = []
 
     def record(_config: Config, _title: str, message: str) -> None:
@@ -732,3 +735,93 @@ def _short(env: dict[str, str]) -> str:
     rows = catalog_rows(env, "SELECT short FROM session")
     assert rows, "fixture stored nothing"
     return str(tuple(rows[0])[0])  # type: ignore[index]
+
+
+# ---------------------------------------------------------------------------
+# Found by the independent review (9 Dec 2026)
+# ---------------------------------------------------------------------------
+
+
+def _log_rows(env: dict[str, str]) -> list[dict[str, object]]:
+    log = warehouse_root(env) / "logs" / "capture.jsonl"
+    if not log.is_file():
+        return []
+    return [json.loads(ln) for ln in log.read_text("utf-8").splitlines() if ln.strip()]
+
+
+def test_a_refused_record_logs_one_clean_audit_line(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name once came out doubled: `model-calls/model-calls/calls.jsonl.record`."""
+    recorder(monkeypatch)
+    archive_root = tmp_path / "archive"
+    configure(ccw_env, archive_root)
+    plant_session(ccw_env)
+    plant_record(ccw_env, RECORD_V1)
+    assert run_cli(["sweep", "--quiet"]).code == 0
+    plant_record(ccw_env, model_call_lines(PARENT, 2, source="WebSearch"))
+    assert run_cli(["sweep", "--quiet"]).code == 0
+    refused = [r for r in _log_rows(ccw_env) if r.get("status") == "refused"]
+    assert [r["message"] for r in refused] == [f"refused sidecar {MODEL_CALLS}/{RECORD_NAME}"]
+
+
+def test_a_name_seen_while_alerts_are_off_still_alerts_once_they_are_on(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fired = recorder(monkeypatch, alerts_on=False)
+    archive_root = tmp_path / "archive"
+    configure(ccw_env, archive_root)
+    plant_session(ccw_env)
+    (sidecar_root(ccw_env) / "zzz-probe").mkdir(parents=True)
+    assert run_cli(["sweep", "--quiet"]).code == 0
+    assert not (warehouse_root(ccw_env) / "sidecar-alerted.json").exists()
+    plant_session(ccw_env, OTHER)
+    (sidecar_root(ccw_env, OTHER) / "zzz-probe").mkdir(parents=True)
+    monkeypatch.setenv("CCW_DESKTOP_ALERTS", "1")
+    fired.clear()
+    assert run_cli(["sweep", "--quiet"]).code == 0
+    assert len(fired) == 1 and "zzz-probe" in fired[0]
+
+
+def test_a_jsonl_inside_model_calls_never_becomes_a_subagent(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Today the file is `.jsonl.record`, which no walker globs. If Claude Code
+    drops the `.record`, its lines still carry agentId "model-calls"; neither the
+    hook's nor the sweep's sub-agent walk may file it."""
+    archive_root = tmp_path / "archive"
+    configure(ccw_env, archive_root)
+    transcript = plant_session(ccw_env)
+    calls = sidecar_root(ccw_env) / "subagents" / MODEL_CALLS
+    calls.mkdir(parents=True)
+    (calls / "calls.jsonl").write_bytes(RECORD_V1)
+    fire_hook(ccw_env, transcript)
+    sweep(ccw_env)
+    folder = session_folder(archive_root)
+    assert list(folder.glob("subagents/*")) == []
+    assert (folder / MODEL_CALLS / "calls.jsonl").read_bytes() == RECORD_V1
+    assert not folders_of(archive_root, MODEL_CALLS)
+
+
+def test_a_known_stranded_dir_still_reports_its_copies_when_one_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A refusal in the new copier must not hide the tool result written in the
+    same pass, or the post-sweep build never hears the folder changed."""
+    from cc_warehouse import sweep as sweep_module
+
+    folder = tmp_path / "archive" / "widget" / f"2026-05-07_{PARENT}"
+    (folder / MODEL_CALLS).mkdir(parents=True)
+    (folder / MODEL_CALLS / RECORD_NAME).write_bytes(RECORD_V2)
+    stranded = tmp_path / "src" / PARENT
+    (stranded / "tool-results").mkdir(parents=True)
+    (stranded / "tool-results" / "a.txt").write_bytes(b"tool output")
+    (stranded / "subagents" / MODEL_CALLS).mkdir(parents=True)
+    (stranded / "subagents" / MODEL_CALLS / RECORD_NAME).write_bytes(RECORD_V1)
+    outcome = sweep_module._archive_one_stranded(  # pyright: ignore[reportPrivateUsage]
+        tmp_path / "archive", stranded, {PARENT: folder}
+    )
+    assert outcome is not None
+    assert outcome.action == "archived-sidecars"
+    assert f"{MODEL_CALLS}/{RECORD_NAME}" in (outcome.detail or "")
+    assert (folder / "tool-results" / "a.txt").read_bytes() == b"tool output"

@@ -52,6 +52,11 @@ _AGENT_PREFIX = "agent-"
 # Claude Code transcripts and v1 store objects share this suffix (store.put default ext).
 _JSONL_SUFFIX = ".jsonl"
 
+# `subagents/model-calls/` is pruned from the walk (record #10228). From the leaf
+# module, never spelled again here (R9).
+_SUBAGENTS_DIR_NAME = sidecars.SUBAGENTS_DIR
+_MODEL_CALLS_DIR_NAME = sidecars.MODEL_CALLS_DIR
+
 
 def is_project_memory(walk_root: Path, directory: Path) -> bool:
     """True for `<walk_root>/<project-key>/memory`, a project's memory folder.
@@ -126,6 +131,10 @@ def _walk_source(
         base = Path(dirpath)
         if not include_project_memory:
             dirnames[:] = [d for d in dirnames if not is_project_memory(walk_root, base / d)]
+        if base.name == _SUBAGENTS_DIR_NAME:
+            # Request-replay lines, not a sub-agent (record #10228); copied by
+            # the sidecar pass. Pruned so a renamed `.jsonl` there is never one.
+            dirnames[:] = [d for d in dirnames if d != _MODEL_CALLS_DIR_NAME]
         for filename in filenames:
             if not filename.endswith(_JSONL_SUFFIX):
                 continue
@@ -754,18 +763,27 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
             if not present and not scan.has_anomaly:
                 return None
             return ItemOutcome(path.name, "skipped-sidecars-no-parent", str(directory or path))
-        written = 0
-        refused: list[str] = []
-        changed = False
-        for folder in folders:
+    except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
+        return ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}")
+    written = 0
+    refused: list[str] = []
+    changed = False
+    failed: list[str] = []
+    for folder in folders:
+        # One try PER FOLDER (R10): a failure in a session's second label
+        # folder must not hide what was written into its first.
+        try:
             one_written, one_refused, one_changed = _sidecars_into(
                 config, folder, path, parsed, directory, present, scan
             )
-            written += one_written
-            refused.extend(item for item in one_refused if item not in refused)
-            changed = changed or one_changed
-    except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
-        return ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
+            failed.append(f"{folder.name}: {type(exc).__name__}: {exc}")
+            continue
+        written += one_written
+        refused.extend(item for item in one_refused if item not in refused)
+        changed = changed or one_changed
+    if failed and not written:
+        return ItemOutcome(path.name, "error", "; ".join(failed))
 
     if changed:
         _log_sidecar_anomaly(config, parsed.session_uuid, path, scan, refused)
@@ -834,17 +852,11 @@ def _sidecars_into(
                     written += 1
             except OSError as exc:
                 capture.log_sidecar_trouble(config, parsed.session_uuid, "error", plain, str(exc))
-        extras = archive.copy_session_extras(folder, directory)
-        written += extras.written
-        refused.extend(extras.refused)
-        for item in extras.refused:
-            capture.log_sidecar_trouble(
-                config, parsed.session_uuid, "refused", item.split("/", 1)[0], item
-            )
-        for item in extras.errors:
-            capture.log_sidecar_trouble(
-                config, parsed.session_uuid, "error", item.split("/", 1)[0], item
-            )
+        extra_written, extra_refused = capture.fold_session_extras(
+            config, parsed.session_uuid, folder, directory
+        )
+        written += extra_written
+        refused.extend(extra_refused)
     changed = archive.write_sidecar_notice(folder, scan, refused)
     return written, refused, changed
 
@@ -1078,18 +1090,19 @@ def _archive_one_stranded(
                     folder, plain, plain_file.read_bytes()
                 ):
                     written += 1
-            extras = archive.copy_session_extras(folder, stranded)
-            written += extras.written
-            if extras.refused or extras.errors:
-                return ItemOutcome(
-                    stranded.name,
-                    "refused-sidecar",
-                    ", ".join((*extras.refused, *extras.errors)),
-                )
+            trouble: list[str] = []
+            for name, copied in sorted(archive.copy_session_extras(folder, stranded).items()):
+                written += copied.written
+                trouble.extend(f"{name}/{item}" for item in (*copied.refused, *copied.errors))
+            note = f"; not copied: {', '.join(trouble)}" if trouble else ""
             if written:
+                # Still `archived-sidecars` when something was also refused, so
+                # the post-sweep build sees the folder changed.
                 return ItemOutcome(
-                    stranded.name, "archived-sidecars", f"{written} file(s) -> {folder}"
+                    stranded.name, "archived-sidecars", f"{written} file(s) -> {folder}{note}"
                 )
+            if trouble:
+                return ItemOutcome(stranded.name, "refused-sidecar", ", ".join(trouble))
             return None
         copied = archive.write_stranded_sidecars(archive_root, stranded)
     except Exception as exc:  # noqa: BLE001 - R10: name it and carry on

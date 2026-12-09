@@ -519,6 +519,11 @@ def _archive_subagents_of(
     # daily sweep's os.walk did, so all 211 are already in the archive: a hook-path
     # gap with a working net. Fixed anyway, because a net is not a plan.
     for child in sorted(subagents.rglob("*.jsonl")):
+        # `model-calls/` holds request-replay lines that carry an agentId but
+        # are not a sub-agent (record #10228); its own copier carries it. Its
+        # file is `.jsonl.record` today; this keeps a renamed `.jsonl` out too.
+        if sidecars.MODEL_CALLS_DIR in child.relative_to(subagents).parts[:-1]:
+            continue
         try:
             payload = child.read_bytes()
             if not archive.is_subagent(payload):
@@ -613,13 +618,36 @@ def _archive_sidecars_of(
             archive.write_session_file(parent, name, source.read_bytes())
         except OSError as exc:
             log_sidecar_trouble(config, session_uuid, "error", name, str(exc))
-    extras = archive.copy_session_extras(parent, directory)
-    refused.extend(extras.refused)
-    for item in extras.refused:
-        log_sidecar_trouble(config, session_uuid, "refused", item.split("/", 1)[0], item)
-    for item in extras.errors:
-        log_sidecar_trouble(config, session_uuid, "error", item.split("/", 1)[0], item)
+    _, extra_refused = fold_session_extras(config, session_uuid, parent, directory)
+    refused.extend(extra_refused)
     return tuple(refused)
+
+
+def fold_session_extras(
+    config: Config, session_uuid: str | None, folder: Path, directory: Path
+) -> tuple[int, list[str]]:
+    """Copy the 2026-12-09 siblings into one folder and log what went wrong.
+    Returns (files written, refused names prefixed `<sidecar>/`), the shape
+    the notice takes. Shared by the hook and the sweep (R9). Never raises: an
+    unexpected failure is one `error` audit line, and refusals already
+    gathered by the caller survive it."""
+    from cc_warehouse import archive
+
+    try:
+        extras = archive.copy_session_extras(folder, directory)
+    except Exception as exc:  # noqa: BLE001 - one sibling never costs the others (R10)
+        log_sidecar_trouble(config, session_uuid, "error", "extras", f"{type(exc).__name__}: {exc}")
+        return 0, []
+    written = 0
+    refused: list[str] = []
+    for name, copied in sorted(extras.items()):
+        written += copied.written
+        refused.extend(f"{name}/{item}" for item in copied.refused)
+        for item in copied.refused:
+            log_sidecar_trouble(config, session_uuid, "refused", name, item)
+        for item in copied.errors:
+            log_sidecar_trouble(config, session_uuid, "error", name, item)
+    return written, refused
 
 
 def _archive_custom_title_of(
@@ -853,7 +881,14 @@ def announce_sidecar_anomaly(
             )
     except Exception:  # noqa: BLE001 - a signal never fails a capture (DESIGN 12)
         return
-    fresh = claim_unalerted_names(config, names) if names else ()
+    # Claimed only while desktop alerts are on: a name recorded while they
+    # were off would never alert once they are turned back on.
+    if not names:
+        fresh: tuple[str, ...] = ()
+    elif config.desktop_alerts:
+        fresh = claim_unalerted_names(config, names)
+    else:
+        fresh = tuple(dict.fromkeys(names))
     parts: list[str] = []
     if fresh:
         parts.append(
@@ -890,10 +925,13 @@ def claim_unalerted_names(config: Config, names: Sequence[str]) -> tuple[str, ..
     whether to INTERRUPT.
 
     The record starts empty, so a name copied today never alerts again anyway.
-    An unreadable record reads as empty (worst case: one extra ping, never a
-    missed one); a write that fails is swallowed (DESIGN 12), same worst case.
-    Two writers racing (hook and sweep) can also cost one extra ping, never a
-    lost one, so no lock is taken (R14: the race is harmless).
+    An unreadable record reads as empty (worst case: one extra ping); a write
+    that fails is swallowed (DESIGN 12), same worst case. Two writers racing
+    (hook and sweep) can also cost one extra ping, so no lock is taken (R14:
+    the race is harmless). The caller claims only while desktop alerts are on.
+    KNOWN LIMIT: a name is recorded before the notification is spawned, so a
+    spawn that fails (it is fire and forget) is not retried for that name; the
+    per-session notice and audit line still record it.
     """
     path = config.root / ALERTED_NAMES_FILE
     seen: set[str] = set()
