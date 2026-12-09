@@ -306,16 +306,25 @@ the vault but not yet in the archive: that figure compares the source folder wit
 catalog, not with the archive (`status.uncaptured_gap`). The signs of such sessions are
 the refusal lines in `<root>/logs/capture.jsonl` and `ccw doctor`'s `desync` line.
 
-**Coming in the next release, not current yet** (do not configure for them): a marker
-check before each project folder during a sweep, not once per run (plan
-`ccw-share-sweep-side`); a heartbeat file after each good sweep, `heartbeat.json` in
-`root` and `_heartbeat.json` in `archive_root`, carrying an `unfiled` count of catalog
-heads with no archive folder, which is the comparison `--verify` does not make (same
-plan); and `ccw doctor` reporting
-"share away" as normal on such a machine instead of failing (plan `ccw-share-away`).
-Until that last one lands, expect `ccw doctor` to fail both its `archive root` and its
-`desync` lines between sweeps on this machine (the empty mount point holds none of the
-folders the catalog names); tell the human it is expected rather than "fixing" it.
+**Shipped in 0.1.5 (use 0.1.6 or later on a machine that shares an archive):**
+
+- The root's marker is checked each time a folder is made (`archive.make_folder`), not
+  once per run, so a share that drops mid-sweep stops the writes at once.
+- After each sweep that kept its archive root, a heartbeat is written:
+  `heartbeat.json` in `root` (the copy `ccw doctor` reads) and `_heartbeat.json` in
+  `archive_root`. It names the machine and the time, and carries an `unfiled` count of
+  catalog heads with no current archive folder. That is the comparison `--verify` does
+  not make (see `docs/archive-verify.md`). Read `unfiled` after a sweep: 0 means every
+  session the catalog knows is filed.
+- `ccw doctor` reads a share mounted only for its sweep as "share away": an ok
+  `archive root` line, with `desync` and `unreadable` not checked, while the heartbeat
+  shows a share write within `share_away_days` (default 3). After that it FAILs, which
+  means the sweep has not reached the share for that long. Never "fix" a share-away line
+  with `--init`; check the sweep's log and the mount instead (`docs/operations.md`,
+  "share away").
+
+On 0.1.4 none of these exist, and `ccw doctor` fails its `archive root` and `desync`
+lines between sweeps on such a machine. Upgrade rather than work around it.
 
 ## Step 3: a plugin update that needs a human on the accept
 
