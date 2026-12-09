@@ -39,6 +39,10 @@ LOCK_DELETE_SANCTIONED: dict[str, set[str]] = {
 # line, so the exemption cannot quietly widen; a rename fails the fence below.
 SIZE_EQUALITY_SANCTIONED: dict[str, set[str]] = {
     "archive.py": {"_size_matches"},
+    # ccw search (#8549): "has this JSONL changed since the disposable index
+    # last read it", never "are these the same bytes" (DESIGN 15, 2026-12-10,
+    # item 4). Hashing instead would read the whole archive over SMB per update.
+    "search.py": {"_read_folder"},
 }
 
 # Modules sanctioned to open file handles for writing: store.py owns the write

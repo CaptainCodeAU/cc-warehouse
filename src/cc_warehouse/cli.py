@@ -41,7 +41,6 @@ from cc_warehouse import (
     search,
     share,
     status,
-    store,
     sweep,
 )
 from cc_warehouse.config import (
@@ -2951,7 +2950,7 @@ def _run_search(args: Sequence[str]) -> int:
         project=_flag_value(args, "project"),
         include_hidden="--all" in args,
         limit=limit,
-        window=window,
+        keep=lambda first: in_window(first, window),
     )
     try:
         conn = search.open_index(config)
@@ -3013,18 +3012,12 @@ def _search_update(config: Config, *, rebuild: bool) -> int:
     for problem in config.config_errors:
         if problem.startswith("[search"):
             print(f"search: config: {problem}", file=sys.stderr)
-    config.root.mkdir(parents=True, exist_ok=True)
-    if not store.acquire_lock(config.root, search.UPDATE_LOCK):
+    report = search.locked_update(config, rebuild=rebuild)
+    if report is None:
         print("Error: another `ccw search --update` is running", file=sys.stderr)
         return 1
-    try:
-        report = search.update(config, rebuild=rebuild)
-    finally:
-        store.release_lock(config.root, search.UPDATE_LOCK)
     for root in report.roots:
-        swept = (
-            f"; last swept {search.local_time(root.heartbeat)}" if root.heartbeat else ""
-        )
+        swept = f"; last swept {search.local_time(root.heartbeat)}" if root.heartbeat else ""
         if root.status == "sweep-running":
             print(
                 f"search: {root.machine}: SKIPPED, ccw sweep is running over this machine's"
@@ -3040,15 +3033,19 @@ def _search_update(config: Config, *, rebuild: bool) -> int:
         for name, why in root.failed:
             print(f"search: FAILED {root.machine} {name}: {why}", file=sys.stderr)
         mounted = " (mounted for this run, then unmounted)" if root.mounted else ""
-        if root.unmount_failed:
-            print(f"search: {root.machine}: could not unmount {root.path}", file=sys.stderr)
+        for point in root.unmount_failed:
+            print(f"search: {root.machine}: could not unmount {point}", file=sys.stderr)
         print(
             f"search: {root.machine}: {root.folders} folder(s), {root.read} read,"
             f" {root.unchanged} unchanged, {root.removed} removed,"
             f" {len(root.failed)} failed{mounted}{swept}"
         )
+    for machine, count in report.dropped_machines:
+        print(
+            f"search: {machine}: no longer in [search.roots]; its {count} session(s) left the index"
+        )
     print(f"search: index {report.index}")
-    return 0 if report.ok and not any(r.unmount_failed for r in report.roots) else 1
+    return 0 if report.ok else 1
 
 
 def _print_plan(plan: relocate.RelocatePlan, header: str) -> None:

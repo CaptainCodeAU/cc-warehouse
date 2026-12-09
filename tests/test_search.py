@@ -398,10 +398,10 @@ def test_mount_url_is_used_and_only_what_was_mounted_is_unmounted(
     _folder(present, "gadget", UUID_B, _session(UUID_B, "zebracorn too", "ok"))
     calls: list[tuple[str, str]] = []
 
-    def fake_mount(url: str, path: Path) -> bool:
+    def fake_mount(url: str, path: Path) -> list[Path]:
         calls.append(("mount", url))
         staged.rename(path)
-        return True
+        return [path]
 
     def fake_unmount(path: Path) -> bool:
         calls.append(("unmount", str(path)))
@@ -427,3 +427,61 @@ def test_mount_url_is_used_and_only_what_was_mounted_is_unmounted(
 def test_search_is_in_the_help(ccw_env: dict[str, str]) -> None:
     assert "search" in run_cli(["-h"]).out
     assert "--update" in run_cli(["search", "-h"]).out
+
+
+def test_a_word_with_no_letters_does_not_empty_the_search(two_roots: tuple[Path, Path]) -> None:
+    """Review finding 1: `?` as its own word matched nothing, so every session
+    dropped out of a session search."""
+    assert run_cli(["search", "--update"]).code == 0
+    result = run_cli(["search", "zebracorn", "?", "&", "\u2014"])
+    assert result.code == 0, result.err
+    assert "alpha" in result.out and "beta" in result.out
+    only_punctuation = run_cli(["search", "?"])
+    assert only_punctuation.code == 2
+    assert only_punctuation.err.startswith("Error:")
+
+
+def test_a_root_taken_out_of_the_config_leaves_the_index(
+    ccw_env: dict[str, str], two_roots: tuple[Path, Path]
+) -> None:
+    """Review finding 2: a renamed root was listed twice, forever, with no note."""
+    alpha, beta = two_roots
+    assert run_cli(["search", "--update"]).code == 0
+    _write_config(ccw_env, {"gamma": {"path": str(alpha)}, "beta": {"path": str(beta)}})
+    update = run_cli(["search", "--update", "--rebuild"])
+    assert update.code == 0, update.err
+    assert "alpha" in update.out and "no longer" in update.out
+    result = run_cli(["search", "zebracorn"])
+    assert "gamma" in result.out
+    assert "alpha" not in result.out
+
+
+def test_a_share_mounted_under_another_name_is_still_unmounted(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding 3: a share macOS mounts as `<name>-1` is reported and
+    unmounted, never left behind."""
+    from cc_warehouse import search
+
+    away = tmp_path / "away-root"
+    elsewhere = tmp_path / "away-root-1"
+    unmounted: list[Path] = []
+
+    def fake_mount(url: str, path: Path) -> list[Path]:
+        del url, path
+        elsewhere.mkdir()
+        return [elsewhere]
+
+    def fake_unmount(path: Path) -> bool:
+        unmounted.append(path)
+        return True
+
+    monkeypatch.setattr(search, "mount_share", fake_mount)
+    monkeypatch.setattr(search, "unmount_share", fake_unmount)
+    _write_config(
+        ccw_env, {"away": {"path": str(away), "mount": "smb://someone@example.invalid/away"}}
+    )
+    update = run_cli(["search", "--update"])
+    assert update.code == 1
+    assert "not reachable" in update.out
+    assert unmounted == [elsewhere]

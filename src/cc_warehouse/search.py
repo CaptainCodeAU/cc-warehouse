@@ -120,10 +120,28 @@ def _reachable(path: Path) -> bool:
         return False
 
 
-def mount_share(url: str, path: Path) -> bool:
+VOLUMES = Path("/Volumes")
+
+
+def _mount_points() -> set[Path]:
+    try:
+        return {p for p in VOLUMES.iterdir() if os.path.ismount(p)}
+    except OSError:
+        return set()
+
+
+def mount_share(url: str, path: Path) -> list[Path]:
     """Mount a share URL with macOS's own `mount volume`, so the login comes
-    from the Keychain and never passes through this process. True when the
-    root is there afterwards. `path` is where the share is expected to appear."""
+    from the Keychain and never passes through this process.
+
+    Returns every mount point that appeared under /Volumes during the call,
+    which is exactly what this run may unmount afterwards: a share that was
+    already mounted never appears in the list, and a share macOS mounted under
+    another name (`<name>-1`, beside a stale folder) still does, so it is not
+    left behind. `path` is where the root is expected; reaching it is checked
+    by the caller."""
+    del path
+    before = _mount_points()
     try:
         subprocess.run(
             ["osascript", "-e", f"mount volume {json.dumps(url)}"],
@@ -132,12 +150,12 @@ def mount_share(url: str, path: Path) -> bool:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return _reachable(path)
+        pass
+    return sorted(_mount_points() - before)
 
 
 def unmount_share(path: Path) -> bool:
-    """Unmount a share this run mounted. True on success."""
+    """Unmount one mount point this run mounted. True on success."""
     try:
         done = subprocess.run(
             ["diskutil", "unmount", str(path)],
@@ -295,8 +313,8 @@ class RootReport:
     read: int = 0
     unchanged: int = 0
     removed: int = 0
-    mounted: bool = False
-    unmount_failed: bool = False
+    mounted: list[Path] = field(default_factory=lambda: list[Path]())
+    unmount_failed: list[Path] = field(default_factory=lambda: list[Path]())
     heartbeat: str | None = None
     failed: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
 
@@ -305,17 +323,20 @@ class RootReport:
 class UpdateReport:
     roots: list[RootReport] = field(default_factory=lambda: list[RootReport]())
     index: Path | None = None
+    # Machines whose rows were in the index but which no config names any
+    # more: their rows are dropped, so a renamed root is never listed twice.
+    dropped_machines: list[tuple[str, int]] = field(default_factory=lambda: list[tuple[str, int]]())
 
     @property
     def ok(self) -> bool:
-        return all(r.status == "ok" and not r.failed for r in self.roots)
+        return all(r.status == "ok" and not r.failed and not r.unmount_failed for r in self.roots)
 
 
 def update(
     config: Config,
     *,
     rebuild: bool = False,
-    mount: Callable[[str, Path], bool] | None = None,
+    mount: Callable[[str, Path], list[Path]] | None = None,
     unmount: Callable[[Path], bool] | None = None,
 ) -> UpdateReport:
     """Bring the index up to date with every configured root.
@@ -329,16 +350,22 @@ def update(
     target = index_path(config)
     config.root.mkdir(parents=True, exist_ok=True)
     fresh = rebuild or not target.is_file()
-    work = target.with_name(f"{INDEX_NAME}.{os.getpid()}.tmp") if fresh else target
+    # One fixed temp name: the caller holds UPDATE_LOCK, so no other run can be
+    # using it, and a temp file a crashed run left is overwritten, not piled up.
+    work = target.with_name(f"{INDEX_NAME}.tmp") if fresh else target
     if fresh:
-        work.unlink(missing_ok=True)
+        # Emptied with the store's own atomic write, never deleted (R4): a temp
+        # index a crashed run left must not seed this one with stale rows.
+        store.atomic_write(work, b"")
     report = UpdateReport(index=target)
     conn = _connect(work)
     if rebuild and target.is_file():
         _carry_forward(target, conn)
     keys = _CatalogKeys(config.root)
     try:
-        for root in roots_of(config):
+        configured = roots_of(config)
+        report.dropped_machines = _drop_unconfigured(conn, {r.machine for r in configured})
+        for root in configured:
             rep = RootReport(machine=root.machine, path=root.path)
             report.roots.append(rep)
             _update_root(conn, config, root, rep, keys, do_mount, do_unmount)
@@ -356,6 +383,37 @@ def update(
     if fresh:
         os.replace(work, target)
     return report
+
+
+def _drop_unconfigured(conn: sqlite3.Connection, machines: set[str]) -> list[tuple[str, int]]:
+    dropped: list[tuple[str, int]] = []
+    indexed = [
+        str(r[0])
+        for r in conn.execute("SELECT machine FROM root UNION SELECT machine FROM session")
+    ]
+    for machine in sorted(set(indexed) - machines):
+        ids = [
+            int(r[0]) for r in conn.execute("SELECT id FROM session WHERE machine = ?", (machine,))
+        ]
+        with conn:
+            for sid in ids:
+                _drop_session(conn, sid)
+            conn.execute("DELETE FROM root WHERE machine = ?", (machine,))
+        dropped.append((machine, len(ids)))
+    return dropped
+
+
+def locked_update(config: Config, *, rebuild: bool = False) -> UpdateReport | None:
+    """`update` under UPDATE_LOCK, or None when another update holds it. The
+    lock covers the index only, never an archive root, so it is not one of
+    doctor's batch locks."""
+    config.root.mkdir(parents=True, exist_ok=True)
+    if not store.acquire_lock(config.root, UPDATE_LOCK):
+        return None
+    try:
+        return update(config, rebuild=rebuild)
+    finally:
+        store.release_lock(config.root, UPDATE_LOCK)
 
 
 def _carry_forward(old: Path, conn: sqlite3.Connection) -> None:
@@ -388,7 +446,7 @@ def _update_root(
     root: SearchRoot,
     rep: RootReport,
     keys: _CatalogKeys,
-    do_mount: Callable[[str, Path], bool],
+    do_mount: Callable[[str, Path], list[Path]],
     do_unmount: Callable[[Path], bool],
 ) -> None:
     now = _now()
@@ -418,9 +476,14 @@ def _update_root(
             (now, root.machine),
         )
         conn.commit()
+    except sqlite3.Error as exc:
+        # R10: an index write that fails is this root's failure, named; the
+        # other roots still run.
+        rep.failed.append(("(index)", f"{type(exc).__name__}: {exc}"))
     finally:
-        if rep.mounted and not do_unmount(root.path):
-            rep.unmount_failed = True
+        for point in rep.mounted:
+            if not do_unmount(point):
+                rep.unmount_failed.append(point)
 
 
 @dataclass(frozen=True)
@@ -433,13 +496,19 @@ class _Read:
     session: _Session | None = None
 
 
-def _read_folder(folder: Path, previous: tuple[int, int, int] | None) -> _Read:
-    """Stat the folder's JSONL and, when it changed, read and parse it. Runs on
-    a `parallel.map_reads` worker: READS ONLY, and no SQLite connection."""
-    jsonl = session_jsonl(folder)
-    if jsonl is None:
-        raise ValueError("no session JSONL in the folder")
-    stat = jsonl.stat()
+def _read_folder(
+    found: tuple[Path, os.stat_result], previous: tuple[int, int, int] | None
+) -> _Read:
+    """When the folder's JSONL (found and stat-ed by the pool's weigh step)
+    changed, read and parse it. Runs on a `parallel.map_reads` worker: READS
+    ONLY, and no SQLite connection. The weight is what lets the pool cap the
+    bytes all workers hold at once (parallel.READ_BUDGET_BYTES)."""
+    jsonl, stat = found
+    # NOT identity (R1, F1): this asks only "has this file changed since the
+    # index last read it", for a disposable index. Hashing instead would read
+    # every payload over the share on every update. A same-size rewrite with
+    # its mtime kept is missed until `--update --rebuild` (DESIGN 15,
+    # 2026-12-10, item 4). Sanctioned by name in tests/test_fences.py.
     if previous is not None and previous[1] == stat.st_size and previous[2] == stat.st_mtime_ns:
         return _Read(stat.st_size, stat.st_mtime_ns)
     with jsonl.open("rb") as handle:
@@ -471,12 +540,29 @@ def _index_folders(
         rep.failed.append(("(walk)", f"{type(exc).__name__}: {exc}"))
         return
     seen: set[str] = set()
+    # Filled by `weigh` on a pool worker and read by `read` for the same item,
+    # so the JSONL is found and stat-ed once. `map_reads` skips `weigh` when it
+    # runs inline (one item, or one worker), so `read` finds it itself then.
+    located: dict[Path, tuple[Path, os.stat_result]] = {}
+
+    def locate(folder: Path) -> tuple[Path, os.stat_result]:
+        jsonl = session_jsonl(folder)
+        if jsonl is None:
+            raise ValueError("no session JSONL in the folder")
+        return jsonl, jsonl.stat()
+
+    def weigh(pair: tuple[Path, str]) -> int:
+        found = locate(pair[0])
+        located[pair[0]] = found
+        return found[1].st_size
+
+    def read(pair: tuple[Path, str]) -> _Read:
+        found = located.pop(pair[0], None) or locate(pair[0])
+        return _read_folder(found, known.get(pair[1]))
+
     for chunk in parallel.chunks(folders, _CHUNK):
         rels = [f"{folder.parent.name}/{folder.name}" for folder in chunk]
-        answers = parallel.map_reads(
-            lambda pair: _read_folder(pair[0], known.get(pair[1])),
-            list(zip(chunk, rels, strict=True)),
-        )
+        answers = parallel.map_reads(read, list(zip(chunk, rels, strict=True)), weigh=weigh)
         for folder, rel, answer in zip(chunk, rels, answers, strict=True):
             seen.add(rel)
             rep.folders += 1
@@ -568,7 +654,9 @@ class Query:
     project: str | None = None
     include_hidden: bool = False
     limit: int = 20
-    window: tuple[datetime | None, datetime | None] = (None, None)
+    # Whether a session's first timestamp is inside the --since/--until window.
+    # The CLI passes its own `in_window` (R9: one window definition).
+    keep: Callable[[str | None], bool] = lambda _first: True
 
 
 @dataclass(frozen=True)
@@ -623,23 +711,6 @@ def _filters(query: Query) -> tuple[str, list[object]]:
     return ("".join(f" AND {c}" for c in clauses), params)
 
 
-def _in_window(first_ts: str | None, window: tuple[datetime | None, datetime | None]) -> bool:
-    since, until = window
-    if since is None and until is None:
-        return True
-    if not first_ts:
-        return False
-    try:
-        stamp = datetime.fromisoformat(first_ts.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if stamp.tzinfo is None:
-        stamp = stamp.astimezone()
-    if since is not None and stamp < since:
-        return False
-    return not (until is not None and stamp > until)
-
-
 def open_index(config: Config) -> sqlite3.Connection:
     path = index_path(config)
     if not path.is_file():
@@ -651,6 +722,10 @@ def _run(conn: sqlite3.Connection, sql: str, params: Sequence[object]) -> list[t
     try:
         return conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            raise SearchError(
+                "the search index is busy (an update is writing it); try again in a moment"
+            ) from exc
         raise SearchError(f"search words not understood: {exc}") from exc
 
 
@@ -661,9 +736,12 @@ def _clean(text: object) -> str:
 def _phrases(query: Query) -> list[str]:
     """One FTS5 phrase per plain word, each quoted so punctuation and FTS
     keywords are matched as text."""
-    tokens = [t for w in query.words for t in _WORD_RE.findall(w)]
+    # A word with no letter or digit (`?`, `&`, a dash) holds no FTS5 token,
+    # so as its own phrase it would match nothing and empty every session
+    # search; it is dropped, as the tokenizer drops it inside a word.
+    tokens = [t for w in query.words for t in _WORD_RE.findall(w) if any(c.isalnum() for c in t)]
     if not tokens:
-        raise SearchError("nothing to search for")
+        raise SearchError("nothing to search for: give at least one word with a letter or digit")
     return ['"' + t.replace('"', '""') + '"' for t in tokens]
 
 
@@ -704,7 +782,7 @@ def find_sessions(conn: sqlite3.Connection, query: Query) -> tuple[list[SessionH
         (
             (rank, sid, count)
             for sid, (count, rank, first) in (found or {}).items()
-            if _in_window(first, query.window)
+            if query.keep(first)
         ),
     )
     snippet_expression = " OR ".join(expressions)
@@ -746,7 +824,7 @@ def find_messages(conn: sqlite3.Connection, query: Query) -> tuple[list[MessageH
         " AND msg.role != 'title' ORDER BY msg.rank",
         [expression, *params],
     )
-    rows = [r for r in rows if _in_window(cast(str | None, r[8]), query.window)]
+    rows = [r for r in rows if query.keep(cast(str | None, r[8]))]
     hits = [
         MessageHit(
             machine=str(r[0]),

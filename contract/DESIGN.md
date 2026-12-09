@@ -2743,3 +2743,65 @@ Decision:
    would have each written into every label folder, so `precompact.json` would alternate
    and a second record would be refused. Measured 9 Dec: both live 2-label sessions have
    one source dir each. The known-stranded pass still writes one folder per uuid.
+
+### 2026-12-10 - `ccw search`: one read-only search over several machines' archives
+
+Ruling: Gavin, Network_Plan 032ec1a4 Q27.2: A ("One place to find any session from any
+machine"), and "ok. get on with it" (cc-warehouse 4b728579, 9 Dec). Design agreed by
+cc-warehouse-main 10 Dec with 4 changes (catalog keys on the local root; hidden sessions
+behind `--all`; never read the local root while the sweep runs; stop above about 2 GB).
+Record: cc-warehouse #8549. This delivers BRAINSTORM v1.1's "FTS5 search projection" and
+`ccw search` (section 7's v1.1 row), widened to several archive roots; no contract change.
+
+Measured (10 Dec 2026, read-only): archive folders: this Mac 35,748, mlbox 5,111,
+codebox 40, adminmbp 4. The Mac's catalog heads hold 15.9 GiB of JSONL. The 3 box roots
+(5,155 folders, 788 MiB of JSONL) made a 55.6 MB index: about 7% of the JSONL bytes. Over
+SMB a read costs one round trip per file: 17.6 min serial, 7.7 min through the read pool,
+54 s for an update with nothing changed. A search answers in 0.1 to 0.25 s.
+
+Decision:
+1. The index is `<root>/search.sqlite`, an FTS5 table (`unicode61`, diacritics removed)
+   plus a session table and a message-to-session map. It is a disposable projection: every
+   row comes from an archive root, and `--update --rebuild` makes it again. A fresh index
+   is built in `search.sqlite.tmp` (one fixed name; the update holds `locks/search`),
+   compacted (FTS `optimize`, VACUUM) and moved into place with os.replace (R2). Later
+   updates replace one session per transaction, as the catalog does.
+2. What is indexed: user prompts, assistant text blocks, and the session title, read from
+   the session JSONL. Not tool calls or tool output (most of the bytes), not sub-agents.
+   Not transcript.md: hidden sessions have none, and a machine with keep_projections=false
+   has none at all.
+3. Roots are `[search.roots.<machine>]` tables (`path`, optional `mount`); with none, the
+   one root is `archive_root`, named by the short host name. The table name is the machine
+   printed in every hit. A machine whose table is removed loses its rows at the next
+   update, so a renamed root is never listed twice.
+4. Archive roots are only ever READ (R1, F9). Change detection is the JSONL's size and
+   modification time, not its hash: hashing every payload on every update would read the
+   whole archive over SMB each time. KNOWN, NOT CHANGED: a JSONL rewritten to the same size
+   with its mtime kept is not re-read until `--update --rebuild`. Acceptable because the
+   index is disposable and the archive grows by append.
+5. A root without `_archive-root.json` is "not reachable": named at the update (exit 1),
+   its rows kept (through `--rebuild` too), and every search prints a note with the time
+   its rows date from. A root with a `mount` URL is mounted with macOS `mount volume`
+   (Keychain login), and exactly the mount points that appeared under /Volumes during that
+   call are unmounted afterwards: a share already mounted is never unmounted, and one
+   mounted under another name is never left behind.
+6. This machine's own root is skipped, with a message and exit 1, while `ccw sweep` holds
+   its lock. KNOWN: checked once per update; a sweep starting mid-read can make a folder
+   read half-written, which is reported as FAILED and read again next time.
+7. Keys: a hit on this machine's own root prints the catalog's `s:` key (with its
+   collision extension), so `ccw render --session` takes it; a hit from another machine
+   prints the first 12 hex of its JSONL's sha256 (section 2's base rule; no catalog there).
+8. Plain words: each is quoted as an FTS5 phrase, so punctuation and FTS keywords match as
+   text; a word with no letter or digit is dropped. A session matches when every word
+   appears somewhere in it; `--messages` needs every word in one message. `--fts` passes
+   raw FTS5 syntax per message; a syntax error is a plain `Error:`, exit 2. `--since` and
+   `--until` use the CLI's one window definition (R9). Hidden sessions are indexed,
+   marked `[hidden]`, and listed only with `--all`.
+9. Grouping and `--project` use the folder label: a registry id is per machine, and the
+   label is the one name all machines' folders share (R3 confines labels to presentation;
+   here it is the presentation of another machine's tree).
+10. Out of scope: client-side HTML search, other sources, tool output, sub-agents,
+   embeddings. Nothing schedules `--update`; that is undecided.
+11. Reviewed by an independent sub-agent before release: 2 real bugs (a punctuation-only
+   word emptied a session search; a removed machine's rows stayed forever) and the mount
+   bookkeeping were fixed, each with a test; the rest is items 4 and 6 above.
