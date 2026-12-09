@@ -2982,17 +2982,33 @@ def _run_search(args: Sequence[str]) -> int:
         shown = min(total, limit)
         print(f"search: {shown} of {total} matching {noun}{'s' if total != 1 else ''} shown")
         for stale in search.stale_roots(conn, config):
-            seen = search.local_time(stale.last_ok) if stale.last_ok else "never"
-            print(
-                f"search: note: {stale.machine} was {stale.status.replace('-', ' ')} at the last"
-                f" update; its hits date from {seen}"
-            )
+            print(f"search: note: {_stale_note(stale)}")
     except search.SearchError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     finally:
         conn.close()
     return 0
+
+
+# Why a root's last update did not read it, in words, for the footer.
+_STALE_WHY = {
+    "sweep-running": "skipped while its sweep ran",
+    "not-reachable": "its archive was not reachable",
+    "never-updated": "no update has run since it was added",
+}
+
+
+def _stale_note(stale: search.StaleRoot) -> str:
+    """One plain footer line for a root the last update did not read
+    (wording asked for by cc-warehouse-main, 10 Dec 2026)."""
+    why = _STALE_WHY.get(stale.status, stale.status.replace("-", " "))
+    if not stale.last_ok:
+        return f"{stale.machine}: not indexed yet ({why})"
+    return (
+        f"{stale.machine}: hits date from {search.local_time(stale.last_ok)};"
+        f" at the last update, {why}"
+    )
 
 
 def _one_line(text: str, limit: int = 80) -> str:

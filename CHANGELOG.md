@@ -22,6 +22,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.10 - 2026-12-10
+
+`ccw search`'s footer names a machine the last update did not read in plain words: "<machine>: not indexed yet (skipped while its sweep ran)" when it has no rows, and "<machine>: hits date from <time>; at the last update, skipped while its sweep ran" when it has older ones. It used to read "fonzmini was sweep running at the last update; its hits date from never". Nothing else changes.
+
 ### 0.1.9 - 2026-12-10
 
 A patch release for `ccw search`, from its first live run the same night. Nothing else changes: no rendered output, manifest, config key, archive layout, sweep flag or exit code.

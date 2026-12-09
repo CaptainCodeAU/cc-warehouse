@@ -564,3 +564,35 @@ def test_a_quoted_argument_is_a_phrase(two_roots: tuple[Path, Path]) -> None:
     assert "alpha" not in out_of_order.out
     loose = run_cli(["search", "config", "zebracorn"])
     assert "alpha" in loose.out
+
+
+def test_a_skipped_root_is_named_plainly_in_the_footer(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """cc-warehouse-main, 10 Dec 2026: the footer read "fonzmini was sweep
+    running at the last update; its hits date from never"."""
+    archive_root = mark_archive(tmp_path / "local-archive")
+    _folder(archive_root, "widget", UUID_A, _session(UUID_A, "zebracorn here", "ok"))
+    away = mark_archive(tmp_path / "away-archive")
+    _folder(away, "gadget", UUID_B, _session(UUID_B, "zebracorn away", "ok"))
+    config = Path(ccw_env["HOME"]) / ".config" / "cc-warehouse" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'archive_root = "{archive_root}"\n'
+        f'[search.roots.here]\npath = "{archive_root}"\n'
+        f'[search.roots.away]\npath = "{away}"\n'
+    )
+    root = warehouse_root(ccw_env)
+    with lock_held_elsewhere(root, "sweep"):
+        assert run_cli(["search", "--update"]).code == 1
+    first = run_cli(["search", "zebracorn"])
+    assert "search: note: here: not indexed yet (skipped while its sweep ran)" in first.out
+    assert "never" not in first.out
+
+    assert run_cli(["search", "--update"]).code == 0
+    assert "note:" not in run_cli(["search", "zebracorn"]).out
+    with lock_held_elsewhere(root, "sweep"):
+        assert run_cli(["search", "--update"]).code == 1
+    later = run_cli(["search", "zebracorn"])
+    assert "search: note: here: hits date from " in later.out
+    assert "; at the last update, skipped while its sweep ran" in later.out
