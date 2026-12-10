@@ -22,6 +22,13 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.11 - 2026-12-10
+
+Two fixes for `ccw search --update`, from its first run over this machine's own archive. Nothing else changes.
+
+- **The local archive waits for every batch, not only the sweep.** The sweep job releases its own lock and then builds the archive under another for most of an hour; the update watched only the first and read the archive during that build. It now skips this machine's archive while any batch that writes it (sweep, build, import, migrate, relocate, archive) holds its lock, the same list `ccw doctor` uses, pinned equal by a test.
+- **diskutil and osascript are called by absolute path.** Under a PATH without /usr/sbin (a scheduled job, a narrow shell) every unmount failed with "No such file: diskutil" and the shares stayed mounted, while the line still said "then unmounted". It now says "NOT unmounted" when that happens.
+
 ### 0.1.10 - 2026-12-10
 
 `ccw search`'s footer names a machine the last update did not read in plain words: "<machine>: not indexed yet (skipped while its sweep ran)" when it has no rows, and "<machine>: hits date from <time>; at the last update, skipped while its sweep ran" when it has older ones. It used to read "fonzmini was sweep running at the last update; its hits date from never". Nothing else changes.

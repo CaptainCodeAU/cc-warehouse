@@ -2993,7 +2993,7 @@ def _run_search(args: Sequence[str]) -> int:
 
 # Why a root's last update did not read it, in words, for the footer.
 _STALE_WHY = {
-    "sweep-running": "skipped while its sweep ran",
+    "sweep-running": "skipped while its sweep or build ran",
     "not-reachable": "its archive was not reachable",
     "never-updated": "no update has run since it was added",
 }
@@ -3036,8 +3036,8 @@ def _search_update(config: Config, *, rebuild: bool) -> int:
         swept = f"; last swept {search.local_time(root.heartbeat)}" if root.heartbeat else ""
         if root.status == "sweep-running":
             print(
-                f"search: {root.machine}: SKIPPED, ccw sweep is running over this machine's"
-                " own archive; its rows are kept from the last update"
+                f"search: {root.machine}: SKIPPED, a ccw sweep, build or archive run is"
+                " writing this machine's own archive; its rows are kept from the last update"
             )
             continue
         if root.status == "not-reachable":
@@ -3048,7 +3048,13 @@ def _search_update(config: Config, *, rebuild: bool) -> int:
             continue
         for name, why in root.failed:
             print(f"search: FAILED {root.machine} {name}: {why}", file=sys.stderr)
-        mounted = " (mounted for this run, then unmounted)" if root.mounted else ""
+        mounted = ""
+        if root.mounted:
+            mounted = (
+                " (mounted for this run; NOT unmounted, see above)"
+                if root.unmount_failed
+                else " (mounted for this run, then unmounted)"
+            )
         for point, problem in root.unmount_failed:
             print(
                 f"search: {root.machine}: could not unmount {point}: {problem}", file=sys.stderr

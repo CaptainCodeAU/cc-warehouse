@@ -2812,3 +2812,10 @@ Decision:
    unmount is tried up to 6 times, 5 s apart, and succeeds only when the mount point is
    gone: after a long read, `diskutil unmount` failed for 2 of 3 shares and one that
    reported success stayed mounted, while the same unmounts succeeded minutes later.
+13. Amended 10 Dec 2026 (0.1.11), from the first run over the Mac's own archive (36,066
+   folders read in 2 h 28 min; index 834 MB with every root, under the starter's 2 GB
+   line). The local root is skipped while ANY batch lock is held (doctor's
+   `_BATCH_LOCK_NAMES`), because the sweep job's archive build runs under "build" after
+   "sweep" is released. System tools are called by absolute path, since a PATH without
+   /usr/sbin made every unmount fail, and a failed unmount is never reported as done.
+

@@ -586,7 +586,7 @@ def test_a_skipped_root_is_named_plainly_in_the_footer(
     with lock_held_elsewhere(root, "sweep"):
         assert run_cli(["search", "--update"]).code == 1
     first = run_cli(["search", "zebracorn"])
-    assert "search: note: here: not indexed yet (skipped while its sweep ran)" in first.out
+    assert "search: note: here: not indexed yet (skipped while its sweep or build ran)" in first.out
     assert "never" not in first.out
 
     assert run_cli(["search", "--update"]).code == 0
@@ -595,4 +595,61 @@ def test_a_skipped_root_is_named_plainly_in_the_footer(
         assert run_cli(["search", "--update"]).code == 1
     later = run_cli(["search", "zebracorn"])
     assert "search: note: here: hits date from " in later.out
-    assert "; at the last update, skipped while its sweep ran" in later.out
+    assert "; at the last update, skipped while its sweep or build ran" in later.out
+
+
+def test_the_local_root_waits_for_every_batch_lock_doctor_knows(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Live finding, 10 Dec 2026: the sweep job's archive build runs under
+    "build" after "sweep" is released, and the update read the archive then."""
+    from cc_warehouse import doctor, search
+
+    assert set(search.BATCH_LOCKS) == set(doctor._BATCH_LOCK_NAMES)  # pyright: ignore[reportPrivateUsage]
+    archive_root = mark_archive(tmp_path / "local-archive")
+    _folder(archive_root, "widget", UUID_A, _session(UUID_A, "zebracorn", "ok"))
+    config = Path(ccw_env["HOME"]) / ".config" / "cc-warehouse" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'archive_root = "{archive_root}"\n[search.roots.here]\npath = "{archive_root}"\n'
+    )
+    root = warehouse_root(ccw_env)
+    with lock_held_elsewhere(root, "build"), record_opens(archive_root) as opened:
+        update = run_cli(["search", "--update"])
+    assert update.code == 1
+    assert "SKIPPED" in update.out
+    assert not opened
+
+
+def test_system_tools_are_called_by_absolute_path() -> None:
+    """Live finding, 10 Dec 2026: with /usr/sbin off PATH every unmount failed."""
+    from cc_warehouse import search
+
+    assert search.DISKUTIL.startswith("/") and search.OSASCRIPT.startswith("/")
+
+
+def test_a_failed_unmount_is_not_called_unmounted(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cc_warehouse import search
+
+    away = tmp_path / "away-root"
+    staged = mark_archive(tmp_path / "staged")
+    _folder(staged, "widget", UUID_A, _session(UUID_A, "zebracorn", "ok"))
+
+    def fake_mount(url: str, path: Path) -> list[Path]:
+        del url
+        staged.rename(path)
+        return [path]
+
+    def busy(_path: Path) -> str | None:
+        return "Resource busy"
+
+    monkeypatch.setattr(search, "mount_share", fake_mount)
+    monkeypatch.setattr(search, "unmount_share", busy)
+    _write_config(
+        ccw_env, {"away": {"path": str(away), "mount": "smb://someone@example.invalid/away"}}
+    )
+    update = run_cli(["search", "--update"])
+    assert "then unmounted" not in update.out
+    assert "NOT unmounted" in update.out

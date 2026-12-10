@@ -43,6 +43,16 @@ INDEX_NAME = "search.sqlite"
 # read by a second heavy reader while a sweep runs.
 UPDATE_LOCK = "search"
 SWEEP_LOCK = "sweep"
+# Every batch that writes this machine's archive, as `doctor._BATCH_LOCK_NAMES`
+# lists them (a test pins the two equal). The local root is skipped while any
+# is held: measured 10 Dec 2026, the sweep job releases "sweep" and then runs
+# its archive build under "build" for most of an hour, and an update that
+# watched "sweep" alone read the archive during that build.
+BATCH_LOCKS = ("sweep", "build", "import", "migrate", "relocate", "archive")
+# Absolute paths: a scheduled job or a narrow PATH may not hold /usr/sbin
+# (measured 10 Dec 2026: every unmount failed with "No such file: diskutil").
+DISKUTIL = "/usr/sbin/diskutil"
+OSASCRIPT = "/usr/bin/osascript"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS root (
@@ -144,7 +154,7 @@ def mount_share(url: str, path: Path) -> list[Path]:
     before = _mount_points()
     try:
         subprocess.run(
-            ["osascript", "-e", f"mount volume {json.dumps(url)}"],
+            [OSASCRIPT, "-e", f"mount volume {json.dumps(url)}"],
             capture_output=True,
             timeout=60,
             check=False,
@@ -174,7 +184,7 @@ def unmount_share(path: Path) -> str | None:
             time.sleep(UNMOUNT_WAIT_SECONDS)
         try:
             done = subprocess.run(
-                ["diskutil", "unmount", str(path)],
+                [DISKUTIL, "unmount", str(path)],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -481,7 +491,7 @@ def _update_root(
         (root.machine, str(root.path), now, "trying"),
     )
     local = _is_local(config, root)
-    if local and store.lock_is_held(config.root, SWEEP_LOCK):
+    if local and any(store.lock_is_held(config.root, name) for name in BATCH_LOCKS):
         rep.status = "sweep-running"
         conn.execute("UPDATE root SET status = ? WHERE machine = ?", (rep.status, root.machine))
         conn.commit()
