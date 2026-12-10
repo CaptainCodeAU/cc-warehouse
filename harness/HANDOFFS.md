@@ -28,6 +28,33 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Seventy-ninth handoff, 2026-12-10 (main session cc-warehouse-main: the 0.1.7 proof, and one project on several machines)
+
+Starter of the two jobs in the seventy-seventh and seventy-eighth entries. Evidence this
+session gathered itself:
+
+- **0.1.7 in use.** The first scheduled `ccw sweep` on 0.1.7 ran 2:00 to 9:59 AM local,
+  38,849 items, 319 stored, 0 failed. One session's `model-calls/calls.jsonl.record` in the
+  archive compared equal to its source with `cmp`, and its `sidecars.json` listed nothing
+  unarchived. `ccw doctor`'s sidecars line went from 10 folders to 2; the 2 left are older
+  refused-name cases in `capture.jsonl` since 2026-09-07, not from this change. Record #10228.
+- **One project, several machines (the principal's question, 11:38 AM).** Read-only on the
+  live index: session rows are keyed (machine, folder); 0 session uuids and 0 short keys on 2
+  or more machines; a search inside one project split 804 + 2 = 806 across 2 machines. The gap
+  found: a label comes from each machine's own path, so one project had a different label per
+  machine (the same repo name after a different path prefix on each),
+  and `--project` matched one of them. Fixed in 0.1.12 (`--project NAME` also matches a label
+  ending in `-NAME`); checked live after the reinstall: 1,264 + 2 = 1,266.
+- **Overlap with the sweep.** The Mac root's first `--update` began while the sweep's archive
+  build held `build`, not `sweep`; 0.1.11 waits for every batch lock doctor knows.
+- **Withdrawn after checking at the source:** an archive-backup recommendation (Network_Plan
+  BKR D-023 already covers the share) and a codebox catch-up (codebox off on the principal's
+  word, CB D-048).
+- **Gates at the end:** ruff clean, pyright 0 errors, full suite on the 3090 in 4 shards:
+  406 passed 1 skipped, 651, 738, 638 passed (2,433 passed, 1 skipped).
+
+Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-eighth handoff, 2026-12-10 (job session cc-warehouse-main-combined-search: `ccw search`, 0.1.8 and 0.1.9)
 
 Engage record #8549 (Gavin's Q27.2: A, "One place to find any session from any machine").
