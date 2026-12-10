@@ -49,8 +49,20 @@ section 15, "2026-12-10 - `ccw search`", items 1 to 12.
 - Known answers: a phrase from an adminmbp session and one from an mlbox session each
   returned exactly their session with the right machine; the mlbox key equals the
   sha256 of the file on the share.
-- Left at this entry: the Mac root's first index (after the sweep), a Mac known answer,
-  and closing #8549; the job's captain's log entry carries them.
+- 0.1.10: plain footer for a machine the last update skipped (asked by cc-warehouse-main).
+- Mac root, first index, 9:09 to 11:37 AM under engage-heavy: 36,066 folders read in
+  2 h 28 min; index with all 4 roots 834 MB (under the starter's 2 GB line). Known
+  answer: "doorway-guard-and-blueprint-proof" returns fonzmini s:7c5133de1b54, the
+  catalog's own short key. Two live findings, fixed as 0.1.11: the run started while the
+  sweep job's archive build still held "build" (the skip watched "sweep" only; now every
+  batch lock doctor knows), and with /usr/sbin off PATH every unmount failed yet the line
+  said "then unmounted" (now absolute paths and honest wording). Shares unmounted by hand.
+- 0.1.12, on Gavin's point that one project is worked on several machines: rows stay
+  keyed by (machine, folder), and `--project NAME` matches a label equal to NAME or
+  ending in `-NAME`, since each machine's label carries its own path prefix.
+- Final live check with the installed 0.1.12 and a narrow PATH: all 4 roots, 41,221
+  folders, 0 changed, 7 min, exit 0, every share unmounted. Every release: tests on the
+  3090, workflows green, PyPI sha256 equal to a local build, frozen reinstall verified.
 
 ### Seventy-seventh handoff, 2026-12-09 (job session cc-warehouse-main-new-siblings: model-calls/ and precompact.json, 0.1.7)
 
