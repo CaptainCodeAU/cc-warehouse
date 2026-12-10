@@ -436,7 +436,7 @@ build started. What to expect:
   check minus a day.
 - `ccw build` and `ccw archive --to ... --verify` by hand still check and hash everything.
 
-## Searching every machine's archive: `ccw search` (2026-12-10, #8549)
+## Searching every machine's archive: `ccw search` (2026-12-10, #8549, closed 10 Dec 2026)
 
 `ccw search WORDS...` finds sessions by the words in them, across every archive root
 named in `[search.roots.<machine>]` (see `docs/reference-config.toml`), and prints the

@@ -191,7 +191,7 @@
 # Default inbox directory for `ccw import`.
 # inbox = "/home/you/cc-warehouse-inbox"
 
-# `ccw search` (#8549, 0.1.8): one table per machine whose archive root is
+# `ccw search` (#8549, closed 10 Dec 2026; 0.1.8): one table per machine whose archive root is
 # searched. The table's name is the machine name printed in every hit. With no
 # [search.roots.*] table at all, the one root searched is `archive_root`, named
 # by this machine's short host name. `path` is required; `mount` is optional: a
