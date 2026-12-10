@@ -347,9 +347,7 @@ class RootReport:
     unchanged: int = 0
     removed: int = 0
     mounted: list[Path] = field(default_factory=lambda: list[Path]())
-    unmount_failed: list[tuple[Path, str]] = field(
-        default_factory=lambda: list[tuple[Path, str]]()
-    )
+    unmount_failed: list[tuple[Path, str]] = field(default_factory=lambda: list[tuple[Path, str]]())
     heartbeat: str | None = None
     failed: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
 
@@ -733,6 +731,26 @@ def match_expression(query: Query) -> str:
     return " ".join(_phrases(query))
 
 
+# One project carries a different label on each machine, because a label is
+# built from the project's path there (`Scaffoldings-fifty-shades-of-dotfiles`
+# on one, `winadmin-fifty-shades-of-dotfiles` on another; measured 10 Dec 2026).
+# So `--project NAME` matches a label equal to NAME or ending in `-NAME`, with
+# LIKE's wildcards in NAME matched as text.
+_PROJECT_CLAUSE = "(s.label = ? OR s.label LIKE ? ESCAPE '\\')"
+
+
+def _project_params(name: str) -> list[object]:
+    escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return [name, "%-" + escaped]
+
+
+def matching_labels(conn: sqlite3.Connection, name: str) -> list[str]:
+    """Every indexed label `--project NAME` matches, sorted."""
+    sql = f"SELECT DISTINCT s.label FROM session s WHERE {_PROJECT_CLAUSE} ORDER BY 1"
+    rows = _run(conn, sql, _project_params(name))
+    return [str(r[0]) for r in rows]
+
+
 def _filters(query: Query) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
@@ -740,8 +758,8 @@ def _filters(query: Query) -> tuple[str, list[object]]:
         clauses.append("s.machine = ?")
         params.append(query.machine)
     if query.project is not None:
-        clauses.append("s.label = ?")
-        params.append(query.project)
+        clauses.append(_PROJECT_CLAUSE)
+        params.extend(_project_params(query.project))
     if not query.include_hidden:
         clauses.append("s.hidden = 0")
     return ("".join(f" AND {c}" for c in clauses), params)

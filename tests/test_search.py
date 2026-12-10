@@ -653,3 +653,34 @@ def test_a_failed_unmount_is_not_called_unmounted(
     update = run_cli(["search", "--update"])
     assert "then unmounted" not in update.out
     assert "NOT unmounted" in update.out
+
+
+def test_project_matches_the_same_project_under_each_machines_label(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Gavin, 10 Dec 2026 (via cc-warehouse-main): one project is worked on
+    several machines, and each machine's label carries its own path prefix.
+    `--project NAME` matches a label equal to NAME or ending in `-NAME`, and
+    the footer names the labels when it matched more than one."""
+    one = mark_archive(tmp_path / "one")
+    two = mark_archive(tmp_path / "two")
+    _folder(one, "Scaffoldings-dots", UUID_A, _session(UUID_A, "zebracorn here", "ok"))
+    _folder(two, "winadmin-dots", UUID_B, _session(UUID_B, "zebracorn there", "ok"))
+    _folder(two, "otherdots", UUID_C, _session(UUID_C, "zebracorn not this", "ok"))
+    _write_config(ccw_env, {"one": {"path": str(one)}, "two": {"path": str(two)}})
+    assert run_cli(["search", "--update"]).code == 0
+
+    both = run_cli(["search", "--project", "dots", "zebracorn"])
+    assert both.code == 0
+    assert "Scaffoldings-dots" in both.out and "winadmin-dots" in both.out
+    assert "otherdots" not in both.out.replace("Scaffoldings-dots", "").replace(
+        "winadmin-dots", ""
+    )
+    assert "--project matched 2 labels: Scaffoldings-dots, winadmin-dots" in both.out
+
+    exact = run_cli(["search", "--project", "winadmin-dots", "zebracorn"])
+    assert "winadmin-dots" in exact.out and "Scaffoldings-dots" not in exact.out
+    assert "--project matched" not in exact.out
+
+    # a name with LIKE wildcards in it is matched as text
+    assert "1 of" not in run_cli(["search", "--project", "%", "zebracorn"]).out

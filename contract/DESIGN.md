@@ -2818,4 +2818,10 @@ Decision:
    `_BATCH_LOCK_NAMES`), because the sweep job's archive build runs under "build" after
    "sweep" is released. System tools are called by absolute path, since a PATH without
    /usr/sbin made every unmount fail, and a failed unmount is never reported as done.
+14. Amended 10 Dec 2026 (0.1.12), on Gavin's point relayed by cc-warehouse-main (one
+   project worked on several machines; none a subset of another). Rows stay keyed by
+   (machine, folder), so no machine's copy hides another's (checked on the real index: 0
+   uuids and 0 keys on 2 or more machines). A label carries each machine's path prefix,
+   so `--project NAME` matches a label equal to NAME or ending in `-NAME`, LIKE
+   wildcards in NAME matched as text, and the footer names every label it matched.
 

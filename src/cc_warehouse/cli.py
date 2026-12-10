@@ -2981,6 +2981,10 @@ def _run_search(args: Sequence[str]) -> int:
             noun = "session"
         shown = min(total, limit)
         print(f"search: {shown} of {total} matching {noun}{'s' if total != 1 else ''} shown")
+        if query.project is not None:
+            labels = search.matching_labels(conn, query.project)
+            if len(labels) > 1:
+                print(f"search: --project matched {len(labels)} labels: {', '.join(labels)}")
         for stale in search.stale_roots(conn, config):
             print(f"search: note: {_stale_note(stale)}")
     except search.SearchError as exc:
@@ -3480,7 +3484,7 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
             ("--messages", "list matching messages instead of sessions"),
             ("--all", "include hidden sessions (warmups, empty starts)"),
             ("--machine NAME", "only hits from this machine's archive"),
-            ("--project LABEL", "only hits from this project label"),
+            ("--project NAME", "only this project: a label equal to NAME or ending in -NAME"),
             ("--since DATE", "only sessions from DATE onward (local day)"),
             ("--until DATE", "only sessions up to DATE, inclusive"),
             ("--limit N", "show at most N hits (default 20)"),

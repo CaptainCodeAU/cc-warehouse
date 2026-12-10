@@ -22,6 +22,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.12 - 2026-12-10
+
+`ccw search --project NAME` finds one project across machines. A label is built from the project's path on its own machine, so the same project had a different label on each (measured: 3 labels for one project on 3 machines), and `--project` with one machine's label silently left the others out. It now matches a label equal to NAME or ending in `-NAME`, and the footer names the labels when it matched more than one. Nothing else changes.
+
 ### 0.1.11 - 2026-12-10
 
 Two fixes for `ccw search --update`, from its first run over this machine's own archive. Nothing else changes.

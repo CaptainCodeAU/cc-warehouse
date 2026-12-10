@@ -443,6 +443,11 @@ named in `[search.roots.<machine>]` (see `docs/reference-config.toml`), and prin
 machine each hit came from. It reads only its index, `<root>/search.sqlite` in the
 warehouse folder; no share needs to be mounted to search.
 
+- **One project on several machines:** a label is built from the project's path on its own
+  machine, so one project has a different label on each. `--project NAME` therefore
+  matches a label equal to NAME or ending in `-NAME` (`--project fifty-shades-of-dotfiles`
+  finds it on every machine), and the footer names the labels when it matched more than
+  one. Each machine's sessions are kept as their own rows: none hides another.
 - **Refreshing the index:** `ccw search --update`. Per root it opens only the session
   JSONL files whose size or modification time changed since the last update, drops the
   rows of folders gone from the root, and prints one summary line per root with the
