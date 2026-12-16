@@ -28,6 +28,25 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eightieth handoff, 2026-12-17 (main session cc-warehouse-main: a skipped sweep exits 0)
+
+- **The "ccw-sweep failing 22 h (exit 2)" alert was a skip, not a failure.** The 2:00 AM
+  16 Dec scheduled run found a manual sweep (started for claude-switcher's #10976) holding
+  the lock and stopped after 1.0 s (`ccw-sweep.log`). launchd keeps a job's last exit until
+  its next run, so one skip read as failing all day on 3 screens. The desync of 91 problems
+  seen the same morning had cleared: `ccw-repair`'s 16 Dec run fixed 15 folders (likely the
+  manual sweep killed mid-render when every session closed for the claude-switch run).
+- **Fix, on Gavin's answer "Q1: A" (cc-warehouse 6c823e76):** `ad80ff3`. A sweep that finds
+  another sweep running exits 0 and prints "sweep: skipped: another sweep is running". The
+  capture.jsonl run summary is unchanged, because `ccw doctor` reads it. Other verbs' lock
+  refusals still exit 2. Tests: 3 changed assertions red on the old code (3090 run
+  `20261216-1446-c27953fa`), green with the fix; full suite 406 + 638 + 738 + 651 = 2,433
+  passed, 1 skipped, in 4 shards on the 3090. Frozen `ccw` reinstalled from `ad80ff3`; not a
+  release (no tag), so doctor's install line says "not a release build".
+- **Roll-out:** pin 0.1.7, newest release v0.1.12; 0.1.8 to 0.1.12 are `ccw search` changes,
+  left above the pin on purpose, told to dotfiles-main.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Seventy-ninth handoff, 2026-12-10 (main session cc-warehouse-main: the 0.1.7 proof, and one project on several machines)
 
 Starter of the two jobs in the seventy-seventh and seventy-eighth entries. Evidence this
