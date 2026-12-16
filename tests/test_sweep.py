@@ -107,7 +107,11 @@ def test_sweep_refuses_to_run_beside_a_live_holder(ccw_env: dict[str, str]) -> N
     root = warehouse_root(ccw_env)
     with lock_held_elsewhere(root, "sweep"):
         result = run_ccw(["sweep"], ccw_env)
-        assert result.code != 0
+        # Gavin, cc-warehouse 6c823e76 Q1: A (17 Dec 2026): a sweep that finds
+        # another sweep running skips with exit 0, so launchd's last exit does
+        # not read as failing for a day (#11323). It still imports nothing.
+        assert result.code == 0
+        assert "skipped" in result.err
         assert session_count(ccw_env) == 0
         assert store.lock_is_held(root, "sweep")
 

@@ -189,7 +189,7 @@ def test_sweep_lock_refusal_is_logged(ccw_env: dict[str, str], tmp_path: Path) -
     configure_archive(ccw_env, archive_root)
     with lock_held_elsewhere(warehouse_root(ccw_env), "sweep"):
         result = run_ccw(["sweep"], ccw_env)
-    assert result.code == 2
+    assert result.code == 0  # a skip, not a failure (Q1: A, 17 Dec 2026, #11323)
 
     summaries = _run_summaries(ccw_env, "sweep")
     assert summaries, "a sweep lock refusal left no durable trace"
@@ -499,8 +499,9 @@ def test_a_sweep_lock_refusal_prints_its_dated_line(
     configure_archive(ccw_env, tmp_path / "archive")
     with lock_held_elsewhere(warehouse_root(ccw_env), "sweep"):
         result = run_ccw(["sweep", "--quiet"], ccw_env)
-    assert result.code == 2
-    assert the_dated_run_line(result.out, "sweep").startswith("sweep: refused: ")
+    assert result.code == 0  # a skip, not a failure (Q1: A, 17 Dec 2026, #11323)
+    line = the_dated_run_line(result.out, "sweep")
+    assert line.startswith("sweep: skipped: another sweep is running"), line
 
 
 def test_a_repair_refused_for_a_missing_archive_leaves_a_start_an_end_and_a_line(

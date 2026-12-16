@@ -871,9 +871,18 @@ def _sweep_body(
     if any(outcome.action == sweep.LOCK_HELD_ACTION for outcome in report.outcomes):
         # Ticket 42 #2: a refusal that leaves no trace is exactly what ticket 41 had to
         # reconstruct by hand -- log it before returning, same as a real run below.
-        print("sweep refused: lock held by a live holder", file=sys.stderr)
-        _end_refused(config, "sweep", "lock held by a live holder", started)
-        return 2
+        # Gavin, cc-warehouse 6c823e76 Q1: A (17 Dec 2026, #11323): another sweep
+        # already running is a skip, not a failure, so it exits 0. Exit 2 here made
+        # launchd's last exit read as failing for a whole day on 3 screens. A sweep
+        # that really stalls is still caught by ccw doctor's `overdue` and `sweep`
+        # lines. The capture.jsonl summary keeps its "refused: lock held" wording,
+        # which doctor reads as the end of this invocation.
+        skipped = "skipped: another sweep is running (lock held by a live holder)"
+        print(f"sweep {skipped}", file=sys.stderr)
+        elapsed = _elapsed_since(started)
+        _log_run_summary(config, "sweep", "error", "refused: lock held by a live holder", elapsed)
+        _print_run_line(config, f"sweep: {skipped}", elapsed)
+        return 0
     failures = report.failures
     for outcome in failures:
         print(f"sweep failed: {outcome.item}: {outcome.detail or outcome.action}", file=sys.stderr)
