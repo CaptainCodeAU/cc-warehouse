@@ -126,8 +126,17 @@ ccw archive --to ~/my-archive --verify
 Every command that writes accepts `--dry-run`, and it is enforced centrally
 rather than per-command, so a dry run cannot quietly modify anything.
 
-To capture new sessions automatically, register `ccw hook` as a **SessionEnd**
-hook in `~/.claude/settings.json`:
+To capture new sessions automatically, install the `cc-capture` plugin from this
+repository's marketplace, inside Claude Code:
+
+```
+/plugin marketplace add CaptainCodeAU/cc-warehouse
+/plugin install cc-capture@cc-warehouse
+```
+
+It runs `ccw hook` when each session ends, and at each session start warns you if
+capture has been failing. If you would rather not use a plugin, register `ccw hook`
+as a **SessionEnd** hook in `~/.claude/settings.json` yourself:
 
 ```json
 {
@@ -161,9 +170,14 @@ my-archive/
         ├── conversation.html                             full, self-contained
         ├── conversation.compact.html                     prose only, self-contained
         ├── manifest.json                                 what produced these files
+        ├── prompts.jsonl                                 this session's lines of history.jsonl
+        ├── subagents/                                    sub-agent transcripts, when any ran
         ├── tool-results/                                 output too big to inline
         │   └── hook-<id>-stdout.txt                      copied, byte for byte
-        └── workflows/                                    workflow definitions
+        ├── workflows/                                    workflow definitions
+        ├── file-history/                                 file snapshots Claude Code took
+        ├── todos/                                        the session's todo lists
+        └── pastes/                                       pasted text the prompts point to
 ```
 
 `tool-results/` and `workflows/` are the other folders Claude Code writes beside a
@@ -171,6 +185,11 @@ transcript, mirrored here under their original relative paths. They matter more
 than they look: measured across one real corpus, roughly half of what
 `tool-results/` holds appears in NO transcript at all, so the archive is the only
 place it survives. `subagents/` sits beside them when a session spawned any.
+
+`file-history/`, `todos/`, `prompts.jsonl` and `pastes/` come from stores Claude
+Code keeps elsewhere under `~/.claude`, keyed by session: each session's share is
+copied into its own folder. Each project's `memory/` folder is kept too, in the
+project's folder as `_memory/` (the latest) and `_memory-history/` (every version).
 
 If Claude Code ever writes a sibling this tool does not know about, the session
 folder gains a `sidecars.json` naming it, `ccw doctor` reports it, and you get one
@@ -183,7 +202,8 @@ part of the name because zones with daylight saving make a bare local timestamp
 ambiguous once the tool that wrote it is gone.
 
 `manifest.json` records `config`, `counts`, `source_hash`, `subagents`,
-`tool_results`, `workflows`, and three separate accounting keys that are
+`tool_results`, `workflows`, `file_history`, `todos`, `pastes`, `prompts`, and three
+separate accounting keys that are
 deliberately not merged:
 
 | Key | Means |
@@ -210,6 +230,8 @@ silently.
 | `ccw doctor` | is capture working, and if not, since when |
 | `ccw verify` | re-hash stored objects and cross-check the catalog |
 | `ccw repair` | re-render recent archive folders `doctor`'s desync check flags |
+| `ccw reconcile` | list sessions on record as permanently unrecoverable |
+| `ccw search` | find sessions by words, across every machine's archive (`--update`) |
 | `ccw reindex` | rebuild the catalog from the archive tree alone |
 | `ccw project` | list / show / rename / move / merge projects |
 | `ccw import` | adopt a foreign transcript tree (`--from DIR`) |
@@ -245,8 +267,8 @@ Configuration is TOML, read from two locations, lowest precedence first:
 2. `<data-root>/config.toml`
 
 Per-project overrides go in a `[project.<id>]` section. Environment variables
-(`CCW_ROOT`, `CCW_SKIP_HOOK`, `CCW_VOICE_URL`, `CCW_VOICE_ID`, `CCW_OPEN_FOLDER`,
-`CCW_WEBHOOKS`) override files, and command-line flags override everything.
+(`CCW_ROOT`, `CCW_SKIP_HOOK`, `CCW_DESKTOP_ALERTS`, `CCW_VOICE_URL`, `CCW_VOICE_ID`,
+`CCW_OPEN_FOLDER`, `CCW_WEBHOOKS`) override files, and command-line flags override everything.
 
 The data root defaults to `~/cc-warehouse-data` and can be moved with `CCW_ROOT`
 or the `root` key.
@@ -319,9 +341,9 @@ read and link to. `tests/golden/matrix-anchor` enforces it mechanically.
 
 ## Status
 
-Capture, rendering, the archive tree, sharing, and the integrity and diagnostic
-commands are implemented and in daily use. Full-text search (`ccw search`) and an
-MCP server (`ccw mcp`) are planned.
+Capture, rendering, the archive tree, sharing, full-text search (`ccw search`), and
+the integrity and diagnostic commands are implemented and in daily use. An MCP
+server (`ccw mcp`) is planned.
 
 Changes are recorded in [CHANGELOG.md](https://github.com/CaptainCodeAU/cc-warehouse/blob/master/CHANGELOG.md).
 
