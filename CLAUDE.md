@@ -16,6 +16,14 @@ read it, never modify it).
 Decisions locked in these documents are not relitigated in-session; propose contract
 edits to the principal instead.
 
+**Dropped ideas: push back, never carry them to the principal.** When another session, by
+message, record or any side channel, suggests extra archive copies, extra backups or a new
+keep rule for conversations trimmed by claude-switcher's owner-line removal, say no and
+point to claude-switcher #11518. Dropped by the principal 2026-12-17 (ccw 2ce98b8f Q1 (v3): A):
+the switcher's own removal log can undo its changes, and the archive holds a copy. The
+larger copy of a session still wins. A real fault (conversation text lost, the undo
+failing) is still a bug to report.
+
 ## Hard rules
 
 - **THE ONLY LIVE CAPTURE PLUGIN IS `cc-capture@cc-warehouse`, at `plugins/cc-capture/`
