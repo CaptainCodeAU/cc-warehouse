@@ -28,6 +28,27 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eighty-first handoff, 2026-12-17 (job session cc-warehouse-main-stored-head: only a stored version is the head)
+
+- **The fault.** The 17 Dec 2:00 AM sweep failed 4,551 sessions with "no bytes ... in the
+  vault". All 4,551 had one shape: a transcript trimmed in place by another tool, smaller than
+  the row it supersedes, same `last_ts`. The archive refused each copy and the vault is off, but
+  the tie went to the newest insert. No data was lost.
+- **Fix, on Gavin's answer "Q2: A" (cc-warehouse 6c823e76), record #11437:** `049a8da`.
+  `build.head_rank_cte(config)` is the one head rule; with `keep_objects = false` it ranks the
+  row the archive holds (the folder's largest) first. `catalog.add_session` is unchanged.
+  Decision: `contract/DESIGN.md` section 15, 2026-12-17.
+- **Proof.** The predicted head of all 5,025 multi-version sessions was hashed against the
+  archive file: 5,025 of 5,025 match. New tests red on the old code (12 failed, 1 passed), green
+  with the fix. Full suite 894 + 541 + 663 + 348 = 2,446 passed, 1 skipped, in 4 shards on the
+  3090; one shard was rerun after an old test stub got the new signature. Frozen `ccw`
+  reinstalled from `049a8da`, not a release.
+- **One real `ccw build`,** 11:30 AM to 3:46 PM: 36700 sessions, 85 built, 36615 unchanged,
+  0 failed. It spent nearly all that time waiting on the network drive.
+- **Still to see:** the first scheduled sweep on this code, 18 Dec 2:00 AM (#11437 stays open
+  for it). An idea for shorter Sunday runs is #11481.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Eightieth handoff, 2026-12-17 (main session cc-warehouse-main: a skipped sweep exits 0)
 
 - **The "ccw-sweep failing 22 h (exit 2)" alert was a skip, not a failure.** The 2:00 AM
