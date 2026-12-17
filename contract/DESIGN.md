@@ -2825,3 +2825,39 @@ Decision:
    so `--project NAME` matches a label equal to NAME or ending in `-NAME`, LIKE
    wildcards in NAME matched as text, and the footer names every label it matched.
 
+
+### 2026-12-17 - with no vault, only a version whose bytes are stored is the head
+
+Ruling: the principal, 17 Dec 2026, option A: "Only a version whose bytes are stored can
+become current." Record #11437. It amends ticket 29 mechanism 1 (2026-08-20) for
+`keep_objects = false` only.
+
+**What happened.** A tool trimmed about 4,600 transcripts in place. Each trimmed copy is a
+new hash with the same `last_ts` and fewer bytes. The archive refused it (replace-if-larger)
+and with the vault retired nothing else holds its bytes, but head selection broke the
+`last_ts` tie on the newest insert. The 17 Dec sweep's build failed 4,551 sessions with "no
+bytes ... in the vault", all of that one shape. No data was lost: the archive kept every
+full copy.
+
+**The rule.** `build.head_rank_cte(config)` is the one owner of "which row is the head"
+(R9), used by build, render, share, sweep, repair, doctor and search. With
+`keep_objects = false` it ranks stored rows ahead of the rest, then by recency as before.
+With the vault on, every row's bytes are stored and nothing changes.
+
+**How "stored" is known: from the catalog, without reading the archive.** The archive holds
+one payload per folder, and every JSONL writer replaces only with a strictly larger one, so
+the stored row is the folder's largest, the first captured on a tie. A folder is label +
+start to the second + uuid, the parts `archive_dir` names. Rejected: opening or statting
+each folder, which costs a network round trip per head at every query.
+
+**The limit, named.** "Largest row = stored" assumes that row's archive write landed. When
+the share was away at capture (an owed build), the rule can name a row not in the archive
+yet. The read still verifies the hash and refuses (`archive.read_payload`), so the outcome
+is a named failure, as before this entry, never the wrong bytes.
+
+**Unchanged:** `catalog.add_session`, `catalog.latest_version` and the `supersedes` column,
+which record insertion order; every catalog row, the refused copies included, as history.
+The build's mid-run re-check now asks the head rule (`build.current_hash`) instead of
+`latest_version`, or it would call each restored head superseded. `ccw repair` renders the
+head instead of the newest capture. `ccw render --session` on a refused copy is the
+existing silent no-op for a non-head. Tests: `tests/test_stored_head.py`.

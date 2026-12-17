@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-from cc_warehouse import build, capture, catalog
+from cc_warehouse import build, capture
 from cc_warehouse.config import Config, load_config
 from cc_warehouse.reports import BatchReport
 from conftest import (
@@ -122,8 +122,8 @@ def _race_after_snapshot(
     real = build._heads  # pyright: ignore[reportPrivateUsage]
     fired: list[bool] = []
 
-    def racing(conn: object, include_hidden: bool) -> list[object]:
-        heads = real(conn, include_hidden)  # type: ignore[arg-type]
+    def racing(conn: object, include_hidden: bool, config: Config) -> list[object]:
+        heads = real(conn, include_hidden, config)  # type: ignore[arg-type]
         if not fired:
             fired.append(True)
             action()
@@ -344,18 +344,18 @@ def test_a_failed_head_check_is_one_failed_item_not_an_aborted_batch(
     config = _configure(ccw_env, tmp_path / "archive", keep_objects=False, keep_projections=False)
     _capture(ccw_env, config, _v1(UUID), UUID)
     _capture(ccw_env, config, _v1(OTHER), OTHER)
-    real = catalog.latest_version
+    real = build.current_hash
     calls: list[str | None] = []
 
-    def flaky(conn: object, session_uuid: str | None) -> str | None:
+    def flaky(conn: object, session_uuid: str, config: Config) -> str | None:
         calls.append(session_uuid)
         if len(calls) == 1:
             import sqlite3
 
             raise sqlite3.OperationalError("database is locked")
-        return real(conn, session_uuid)  # type: ignore[arg-type]
+        return real(conn, session_uuid, config)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(catalog, "latest_version", flaky)
+    monkeypatch.setattr(build, "current_hash", flaky)
     report = build.build(config)
     assert _actions(report) == ["built", "error"], report.outcomes
     assert "database is locked" in report.failures[0].detail

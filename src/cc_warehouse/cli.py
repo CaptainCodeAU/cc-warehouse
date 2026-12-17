@@ -545,7 +545,7 @@ def _reveal_target(config: Config, short: str | None) -> str:
         try:
             conn = catalog.open_catalog(config.root)
             try:
-                head = build.head_for_short(conn, short)
+                head = build.head_for_short(conn, short, config)
             finally:
                 conn.close()
             if head is not None:
@@ -1668,7 +1668,7 @@ def _render_session(session_key: str, rest: Sequence[str], *, open_flag: bool = 
         exists = (
             conn.execute("SELECT 1 FROM session WHERE short = ?", (short,)).fetchone() is not None
         )
-        head = build.head_for_short(conn, short) if exists else None
+        head = build.head_for_short(conn, short, config) if exists else None
     finally:
         conn.close()
     if not exists:
@@ -2460,9 +2460,12 @@ def _repair_body(config: Config, quiet: bool, started: float) -> int:
                     (stem_short,),
                 ).fetchone()
             else:
+                # The head, never the newest capture: with no vault the newest
+                # row may be a copy the archive refused, and rendering it is a
+                # no-op that would leave the folder "still broken" (#11437).
                 row = conn.execute(
-                    "SELECT short FROM session WHERE session_uuid = ? "
-                    "ORDER BY captured_at DESC LIMIT 1",
+                    build.head_rank_cte(config, one_session=True)
+                    + "SELECT short, hash FROM ranked WHERE rn = 1",
                     (session_uuid,),
                 ).fetchone()
             if row is None:
@@ -2471,15 +2474,7 @@ def _repair_body(config: Config, quiet: bool, started: float) -> int:
                 _log_repair_outcome(config, "error", None, message)
                 continue
             short = cast(str, row[0])
-            if stem_short is not None:
-                head_hash = cast(str, row[1])
-            else:
-                head = conn.execute(
-                    build._HEAD_RANK_CTE  # pyright: ignore[reportPrivateUsage]
-                    + "SELECT hash FROM ranked WHERE rn = 1 AND session_uuid = ?",
-                    (session_uuid,),
-                ).fetchone()
-                head_hash = cast(str, head[0]) if head is not None else None
+            head_hash = cast(str, row[1])
             copies_ok = any(
                 p.problem == "missing manifest.json" for p in problems
             ) and archive.copies_match_sources(folder, claude_home, session_uuid)

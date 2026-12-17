@@ -325,7 +325,7 @@ def _index_html(entries: list[tuple[str, str]]) -> str:
 
 
 def _resolve(
-    root: Path,
+    config: Config,
     sessions: tuple[str, ...],
     window: "WindowFilter | None" = None,
 ) -> tuple[list[_Resolved], list[str]]:
@@ -342,10 +342,10 @@ def _resolve(
     """
     resolved: list[_Resolved] = []
     skipped: list[str] = []
-    conn = catalog.open_catalog(root)
+    conn = catalog.open_catalog(config.root)
     if window is not None:
         try:
-            for head in build.heads_for_window(conn, window):
+            for head in build.heads_for_window(conn, window, config):
                 resolved.append(
                     _Resolved(
                         short=head.short,
@@ -362,7 +362,7 @@ def _resolve(
     try:
         for key in sessions:
             short = key[2:] if key.startswith("s:") else key
-            head = build.head_for_short(conn, short)
+            head = build.head_for_short(conn, short, config)
             if head is None:
                 skipped.append(key)
                 continue
@@ -396,9 +396,8 @@ def share(
     allow_findings ships them verbatim. Redaction runs on the parsed payload before the
     shared renderer, so nothing sensitive survives in the copy-as-markdown payloads.
     """
-    root = config.root
     patterns = _redaction_patterns(config)
-    resolved, skipped = _resolve(root, sessions, window)
+    resolved, skipped = _resolve(config, sessions, window)
 
     # Phase 1: redact + scan every session in memory, writing nothing yet.
     prepared: list[tuple[_Resolved, bytes]] = []
@@ -548,9 +547,8 @@ def prepare_comparison(
     temp staging area so the --EXPOSED gate can compare them. The caller's real
     --out is untouched until commit_comparison; discard_comparison removes the
     staging area if the operator aborts."""
-    root = config.root
     patterns = _redaction_patterns(config)
-    resolved, skipped = _resolve(root, sessions, window)
+    resolved, skipped = _resolve(config, sessions, window)
     staging_root = Path(tempfile.mkdtemp(prefix="ccw-exposed-"))
     scrubbed_dir = staging_root / "SCRUBBED"
     exposed_dir = staging_root / "EXPOSED"

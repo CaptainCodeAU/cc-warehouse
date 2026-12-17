@@ -450,10 +450,10 @@ def test_the_build_checks_at_most_one_chunk_ahead_of_acting(
                 events.append("check")
         return real_current(directory, source_hash, options)  # type: ignore[arg-type]
 
-    def superseded(conn: object, head: object) -> str | None:
+    def superseded(conn: object, head: object, config: Config) -> str | None:
         with lock:
             events.append("act")
-        return real_superseded(conn, head)  # type: ignore[arg-type]
+        return real_superseded(conn, head, config)  # type: ignore[arg-type]
 
     monkeypatch.setattr(archive, "folder_is_current", current)
     monkeypatch.setattr(build, "_superseded_by", superseded)

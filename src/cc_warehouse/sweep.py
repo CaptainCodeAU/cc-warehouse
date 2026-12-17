@@ -163,22 +163,22 @@ def _cataloged_hashes(root: Path) -> frozenset[str]:
     return frozenset(cast(str, row[0]) for row in rows)
 
 
-def _multi_version_heads(root: Path) -> dict[str, tuple[str, str, str | None, str]]:
+def _multi_version_heads(config: Config) -> dict[str, tuple[str, str, str | None, str]]:
     """head hash -> (session_uuid, label, first_ts, short) for every session whose catalog
     holds TWO OR MORE versions (W-20260929-A104; ruling: Gavin, option C).
 
     Only those can have lost a same-session capture race, so only those are worth
     one stat on the share per sweep (185 of 31,161 sessions on 2026-09-29).
-    Ranked by the one head rule (`build._HEAD_RANK_CTE`, R9).
+    Ranked by the one head rule (`build.head_rank_cte`, R9).
     """
     from cc_warehouse import build
 
-    conn = catalog.open_catalog(root)
+    conn = catalog.open_catalog(config.root)
     try:
         rows = cast(
             list[tuple[str, str, str, str | None, str]],
             conn.execute(
-                build._HEAD_RANK_CTE  # pyright: ignore[reportPrivateUsage]
+                build.head_rank_cte(config)
                 + "SELECT hash, session_uuid, label, first_ts, short FROM ranked WHERE rn = 1"
                 " AND session_uuid IN (SELECT session_uuid FROM session"
                 " WHERE session_uuid IS NOT NULL GROUP BY session_uuid HAVING COUNT(*) >= 2)"
@@ -244,19 +244,19 @@ def _repair_head_jsonl(
     return ItemOutcome(path.name, REPAIRED_JSONL, str(jsonl))
 
 
-def _all_heads(root: Path) -> dict[str, tuple[str | None, str, str | None, str]]:
+def _all_heads(config: Config) -> dict[str, tuple[str | None, str, str | None, str]]:
     """head hash -> (session_uuid, label, first_ts, short) for EVERY head,
     hidden ones included (the hook archives hidden sessions too). Read only
     when a build is owed (`archive.archive_owed`), so a normal night pays
-    nothing for it. Ranked by the one head rule (`build._HEAD_RANK_CTE`, R9)."""
+    nothing for it. Ranked by the one head rule (`build.head_rank_cte`, R9)."""
     from cc_warehouse import build
 
-    conn = catalog.open_catalog(root)
+    conn = catalog.open_catalog(config.root)
     try:
         rows = cast(
             list[tuple[str, str | None, str, str | None, str]],
             conn.execute(
-                build._HEAD_RANK_CTE  # pyright: ignore[reportPrivateUsage]
+                build.head_rank_cte(config)
                 + "SELECT hash, session_uuid, label, first_ts, short FROM ranked WHERE rn = 1"
             ).fetchall(),
         )
@@ -1568,12 +1568,12 @@ def sweep(
             walk_root, skip_agents=not config.archive_subagents, limit=limit
         )
         already_known = _cataloged_hashes(config.root)
-        repair_heads = _multi_version_heads(config.root) if config.archive_root else {}
+        repair_heads = _multi_version_heads(config) if config.archive_root else {}
         # Red-team R7: when a build is owed, file each head that has no
         # archive folder during THIS pass, so the sub-agent pass below finds
         # its parent. One stat per skipped head, and only on an owed night.
         owed = config.archive_root is not None and archive.archive_owed(config.root)
-        owed_heads = _all_heads(config.root) if owed else {}
+        owed_heads = _all_heads(config) if owed else {}
         # W-20261002-A72: every item that WRITES into the archive goes through
         # the root guard, which pauses the run while the share is away instead
         # of failing every item after it. Items that write nothing (the

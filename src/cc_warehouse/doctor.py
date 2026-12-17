@@ -521,7 +521,7 @@ def _catalog_index(
         rows = cast(
             list[tuple[str, str, str | None, str | None, str | None, str, int]],
             conn.execute(
-                build._HEAD_RANK_CTE  # pyright: ignore[reportPrivateUsage]
+                build.head_rank_cte(config)
                 + "SELECT short, label, first_ts, session_uuid, captured_at, hash, hidden"
                 " FROM ranked WHERE rn = 1"
             ).fetchall(),
@@ -1620,7 +1620,7 @@ def _unreadable(config: Config) -> tuple[int, int, int, str | None]:
         rows = cast(
             list[tuple[str, str, str | None, int]],
             conn.execute(
-                build._HEAD_RANK_CTE  # pyright: ignore[reportPrivateUsage]
+                build.head_rank_cte(config)
                 + "SELECT short, label, first_ts, hidden FROM ranked"
                 " WHERE rn = 1 AND session_uuid IS NULL"
             ).fetchall(),

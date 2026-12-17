@@ -173,11 +173,9 @@ def short_key(conn: sqlite3.Connection, sha256: str) -> str:
 def latest_version(conn: sqlite3.Connection, session_uuid: str | None) -> str | None:
     """Hash of the latest existing version of this session_uuid.
 
-    PUBLIC since 2026-09-29 (open item W-20260929-A58): `build.build` asks it,
-    per head and just before acting, whether the head it snapshotted is still
-    the head. It is the same question `_HEAD_RANK_CTE` answers for rn = 1, in
-    the same order, so the build's re-check cannot disagree with its snapshot
-    (R9).
+    This is the SUPERSEDES TARGET only, never the head: `build.head_rank_cte` owns
+    that (R9), and with no vault it also asks whether the row's bytes are stored
+    (#11437), which this deliberately does not.
 
     Recency is the payload-internal last_ts, not warehouse capture order (R12):
     a NULL last_ts falls back to captured_at, ties break on captured_at then
@@ -196,7 +194,7 @@ def latest_version(conn: sqlite3.Connection, session_uuid: str | None) -> str | 
     the head whatever its payload said (ticket 29 mechanism 1, proved by
     execution 2026-08-05). FIXED 2026-08-20: `build._heads`/`head_for_short`
     now rank each session_uuid's rows by this SAME COALESCE(last_ts,
-    captured_at) ordering directly (`build._HEAD_RANK_CTE`), so head selection
+    captured_at) ordering directly (`build.head_rank_cte`), so head selection
     and supersedes-target selection agree (R9) and an out-of-order or
     truncated capture can no longer outrank a fuller, chronologically-later
     one. This function's own behaviour (which target a NEW row's `supersedes`

@@ -368,30 +368,62 @@ def write_projection(
 #  NULL-uuid row in a singleton partition of its own, matching the old predicate's
 #  behaviour: a row with no session_uuid never supersedes anything, so it was always
 #  its own head.
-_HEAD_RANK_CTE = """
-WITH ranked AS (
+#
+#  WITH NO VAULT, A HEAD IS CHOSEN AMONG THE ROWS WHOSE BYTES ARE STORED (#11437;
+#  ruling: the principal, 17 Dec 2026, option A). `keep_objects = false` leaves the
+#  archive as the only holder, and it holds ONE payload per folder: every JSONL writer
+#  replaces only with a strictly larger one (`archive._replace_if_larger`,
+#  `archive.write_session_folder`), so the stored row is the folder's largest, the
+#  first captured on a tie. `displaced` marks every other row, from the catalog alone,
+#  with no read of the share; the partition is the folder `archive_dir` names (label,
+#  start to the second, uuid). Size here orders payloads already known to differ (R1 as amended).
+#  Without this, a transcript trimmed in place (same last_ts, fewer bytes) became a head
+#  no reader could serve: 4,551 sessions in one night. With the vault on, every row's
+#  bytes are stored and the order is plain recency, as before.
+def head_rank_cte(config: Config, *, one_session: bool = False) -> str:
+    """The `ranked` CTE every head query starts from; rn = 1 is the head (R9).
+
+    `one_session` adds an indexed `session_uuid = ?` filter INSIDE the ranking,
+    for a caller asking about one session many times; its parameter comes first.
+    """
+    stored_only = not config.keep_objects and config.archive_root is not None
+    return f"""
+WITH versions AS (
     SELECT s.hash, s.short, p.label, s.first_ts, s.slug, s.session_uuid, s.hidden,
-           s.captured_at,
+           s.captured_at, s.last_ts, s.rowid AS row_id,
+           COALESCE(s.session_uuid, 'row-' || s.rowid) AS chain,
            ROW_NUMBER() OVER (
-               PARTITION BY COALESCE(s.session_uuid, 'row-' || s.rowid)
-               ORDER BY COALESCE(s.last_ts, s.captured_at) DESC, s.captured_at DESC,
-                        s.rowid DESC
-           ) AS rn
+               PARTITION BY COALESCE(s.session_uuid, 'row-' || s.rowid), p.label,
+                            substr(s.first_ts, 1, 19)
+               ORDER BY COALESCE(s.size_bytes, -1) DESC, s.captured_at, s.rowid
+           ) > 1 AS displaced
     FROM session s
     JOIN project p ON p.id = s.project_id
+    {"WHERE s.session_uuid = ?" if one_session else ""}
+),
+ranked AS (
+    SELECT *,
+           ROW_NUMBER() OVER (
+               PARTITION BY chain
+               ORDER BY {"displaced, " if stored_only else ""}COALESCE(last_ts, captured_at) DESC,
+                        captured_at DESC, row_id DESC
+           ) AS rn
+    FROM versions
 )
 """
 
 
-def _heads(conn: sqlite3.Connection, include_hidden: bool) -> list[_Head]:
+def _heads(
+    conn: sqlite3.Connection, include_hidden: bool, config: Config
+) -> list[_Head]:
     """The head session of every version chain, from the catalog alone (R6).
 
-    A head is the row with the most recent payload in its session_uuid's chain (see
-    `_HEAD_RANK_CTE`) - exactly one browsable version per session (DESIGN section 6).
+    A head is the row with the most recent stored payload in its session_uuid's chain
+    (see `head_rank_cte`) - exactly one browsable version per session (DESIGN section 6).
     Hidden rows (warmup / no-summary) are excluded unless include_hidden.
     """
     sql = (
-        _HEAD_RANK_CTE
+        head_rank_cte(config)
         + "SELECT hash, short, label, first_ts, slug, session_uuid FROM ranked WHERE rn = 1"
     )
     if not include_hidden:
@@ -414,7 +446,7 @@ def _heads(conn: sqlite3.Connection, include_hidden: bool) -> list[_Head]:
 
 
 def heads_for_window(
-    conn: sqlite3.Connection, keep: Callable[[str | None], bool]
+    conn: sqlite3.Connection, keep: Callable[[str | None], bool], config: Config
 ) -> list[_Head]:
     """Every current, visible head whose R12 first timestamp satisfies `keep`.
 
@@ -422,20 +454,20 @@ def heads_for_window(
     selects among exactly the sessions a build would project - never a second
     notion of what a session is.
     """
-    return [head for head in _heads(conn, include_hidden=False) if keep(head.first_ts)]
+    return [head for head in _heads(conn, False, config) if keep(head.first_ts)]
 
 
-def head_for_short(conn: sqlite3.Connection, short: str) -> _Head | None:
+def head_for_short(conn: sqlite3.Connection, short: str, config: Config) -> _Head | None:
     """The _Head named by `short` when it is a current, visible head, else None.
 
-    Shares _HEAD_RANK_CTE's ranking (one owner, R9): a row whose payload is not the
-    most recent in its session_uuid's chain, or a hidden row, is not a head. `ccw
+    Shares head_rank_cte's ranking (one owner, R9): a row whose payload is not the
+    most recent stored one in its session_uuid's chain, or a hidden row, is not a head. `ccw
     render --session` projects only a current head through this, so a superseded or
     hidden short lays down no dir the next build would immediately prune (R9/F8). A
     `short` with no row at all also returns None; the CLI distinguishes the two.
     """
     sql = (
-        _HEAD_RANK_CTE
+        head_rank_cte(config)
         + "SELECT hash, short, label, first_ts, slug, session_uuid FROM ranked"
         " WHERE short = ? AND hidden = 0 AND rn = 1"
     )
@@ -601,19 +633,33 @@ SUPERSEDED = "superseded"
 HELD = "held"
 
 
-def _superseded_by(conn: sqlite3.Connection, head: _Head) -> str | None:
+def current_hash(conn: sqlite3.Connection, session_uuid: str, config: Config) -> str | None:
+    """The hash of this session's head now, or None when it has no row. One indexed
+    lookup (idx_session_uuid), cheap enough to ask per head on a full build."""
+    row = cast(
+        "tuple[str] | None",
+        conn.execute(
+            head_rank_cte(config, one_session=True) + "SELECT hash FROM ranked WHERE rn = 1",
+            (session_uuid,),
+        ).fetchone(),
+    )
+    return row[0] if row is not None else None
+
+
+def _superseded_by(conn: sqlite3.Connection, head: _Head, config: Config) -> str | None:
     """The hash that has replaced `head` as its session's head since the snapshot,
     or None when `head` is still current.
 
-    Asks `catalog.latest_version`, which ranks a session_uuid's rows in the same
-    order as `_HEAD_RANK_CTE` (R9), so a head the snapshot chose is still chosen
-    here unless a row has arrived since. One indexed lookup (idx_session_uuid) per
-    head. A row with no session_uuid is its own singleton chain and can never be
+    Asks `current_hash`, the same ranking the snapshot used (`head_rank_cte`, R9), so a
+    head the snapshot chose is still chosen here unless a row has arrived since. NOT
+    `catalog.latest_version`: that names the newest row, stored or not, and would call
+    every head this rule keeps superseded by the copy the archive refused (#11437).
+    A row with no session_uuid is its own singleton chain and can never be
     superseded, so it is never asked about.
     """
     if head.session_uuid is None:
         return None
-    latest = catalog.latest_version(conn, head.session_uuid)
+    latest = current_hash(conn, head.session_uuid, config)
     if latest is None or latest == head.hash:
         return None
     return latest
@@ -836,7 +882,7 @@ def _build_heads(
     """
     from cc_warehouse import archive
 
-    heads = _heads(conn, include_hidden)
+    heads = _heads(conn, include_hidden, config)
     outcomes: list[ItemOutcome] = []
     expected: set[Path] = set()
     done = 0
@@ -885,7 +931,7 @@ def _build_heads(
         # docstring). When that read fails, nothing is pruned: a missed prune is
         # the next build's to do, a wrongful one deletes a current page.
         try:
-            current = _heads(conn, include_hidden)
+            current = _heads(conn, include_hidden, config)
         except sqlite3.Error:
             return BatchReport(tuple(outcomes))
         for head in current:
@@ -962,7 +1008,7 @@ def _build_head(
     always had, with `_head_is_current`'s answer handed in from the pool."""
     expected.add(directory)
     try:
-        newer = _superseded_by(conn, head)
+        newer = _superseded_by(conn, head, config)
         if newer is not None:
             outcomes.append(
                 ItemOutcome(

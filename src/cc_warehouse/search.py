@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from cc_warehouse import archive, parallel, parser, store
+from cc_warehouse import archive, build, parallel, parser, store
 from cc_warehouse.config import Config, SearchRoot
 
 INDEX_NAME = "search.sqlite"
@@ -301,9 +301,10 @@ class _CatalogKeys:
     """The local catalog's s: keys, read-only (the starter's tweak (a)): a hit
     on this machine's own root prints the key `ccw render --session` takes."""
 
-    def __init__(self, warehouse_root: Path) -> None:
+    def __init__(self, config: Config) -> None:
+        self._config = config
         self._conn: sqlite3.Connection | None = None
-        path = warehouse_root / "catalog.sqlite"
+        path = config.root / "catalog.sqlite"
         if path.is_file():
             try:
                 self._conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -319,8 +320,8 @@ class _CatalogKeys:
             ).fetchone()
             if row is None and uuid:
                 row = self._conn.execute(
-                    "SELECT short FROM session WHERE session_uuid = ?"
-                    " ORDER BY COALESCE(last_ts, captured_at) DESC LIMIT 1",
+                    build.head_rank_cte(self._config, one_session=True)
+                    + "SELECT short FROM ranked WHERE rn = 1",
                     (uuid,),
                 ).fetchone()
         except sqlite3.Error:
@@ -394,7 +395,7 @@ def update(
     conn = _connect(work)
     if rebuild and target.is_file():
         _carry_forward(target, conn)
-    keys = _CatalogKeys(config.root)
+    keys = _CatalogKeys(config)
     try:
         configured = roots_of(config)
         report.dropped_machines = _drop_unconfigured(conn, {r.machine for r in configured})
