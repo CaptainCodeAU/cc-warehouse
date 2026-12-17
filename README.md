@@ -241,6 +241,22 @@ silently.
 
 Run `ccw <verb> -h` for a command's options.
 
+## Search
+
+`ccw search` finds sessions by the words in them. Build or refresh its index first,
+then search; every word must appear:
+
+```bash
+ccw search --update                       # index new and changed archive folders
+ccw search docker compose                 # sessions mentioning both words
+ccw search docker --messages --limit 5    # the matching messages, not sessions
+ccw search migration --project my-project --since 2026-01-01
+```
+
+With no extra configuration it searches the archive set by the `archive_root` config key. To search
+the archives of several machines from one place, list each as a
+`[search.roots.<machine>]` table; `docs/reference-config.toml` shows the keys.
+
 ## Sharing
 
 `ccw share` builds a static site for chosen sessions, scrubbing secret-shaped
