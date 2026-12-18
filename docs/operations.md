@@ -131,7 +131,7 @@ Notes:
   Notification Centre. It closes itself after 300 seconds so an unattended run never parks
   a process waiting for a click, and a dialog that cannot appear only writes a line to the
   log rather than failing the job. `--no-notify` suppresses it for a hand run. Measured runtime 2026-09-04 on a
-  10,148 session corpus: 12 seconds. The interactive `/dashboard` command still exists for
+  10,148 session corpus: 12 seconds. Measured again 2026-12-18 on 46,118 sessions, most read over the network share: 4,277 seconds (about 71 minutes) in `collect.py` alone, on a heavily loaded Mac. The box's "Needs a look" list is `review.py --new`: every project in neither `keep` nor `exclude`, shown again every day until it is ruled on. The interactive `/dashboard` command still exists for
   editing the exclude list and for serving the page over loopback; the scheduled job
   replaces only the rebuild half of it.
 - To run any of these manually right now: `launchctl kickstart -p gui/$(id -u)/<label>`.
