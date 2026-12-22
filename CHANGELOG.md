@@ -22,6 +22,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.13 - 2026-12-22
+
+Two fixes, for `ccw build` and `ccw sweep`. The page drawing version is unchanged, so upgrading forces no re-render of the archive.
+
 With `keep_objects = false`, a session's current version is now always one whose bytes the archive holds. A transcript trimmed in place by another tool is a new, smaller copy with the same last timestamp: the archive refuses it, but the catalog still made it current, so `ccw build` and the sweep's build failed that session with "no bytes ... in the vault" (4,551 sessions in one night; nothing was lost). The full copy now stays current and the trimmed one stays in the catalog as history. `ccw repair` renders that same current version instead of the newest capture. Nothing changes with `keep_objects = true`.
 
 `ccw sweep` that finds another sweep already running now exits 0, not 2, and its line reads "sweep: skipped: another sweep is running (lock held by a live holder)". A scheduled job's last exit code stays until its next run a day later, so one 1-second skip used to read as "failing" for a whole day. A sweep that really stalls is still caught by `ccw doctor`'s `overdue` and `sweep` lines, and the `capture.jsonl` run summary is unchanged. Other verbs' lock refusals still exit 2.
