@@ -22,6 +22,16 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.14 - 2026-12-22
+
+`ccw archive --verify` no longer needs gigabytes of memory. It held each session file whole, as bytes, text, lines and decoded entries at once, and read every sub-agent and side file whole beside it, so a 4 GB machine killed it. It now reads each file a block at a time, hashing and parsing in the same read. On a generated 2.2 GB archive (Linux, 16 threads) the whole process peaked at 403 MB, down from 2,804 MB. Every recorded file is still read and hashed in full, and every problem line, total and exit code is the same as 0.1.13's.
+
+The limit: the peak now follows the longest single line, not the file size. A session file that is one JSON document (the `loglines` shape), or whose first line is broken, is still read whole.
+
+A long verify also says where it is, with one line on stderr every 5,000 folders.
+
+The same parser serves capture, sweep, search, reindex and doctor, with the same answers as before. The page drawing version is unchanged, so upgrading forces no re-render of the archive.
+
 ### 0.1.13 - 2026-12-22
 
 Two fixes, for `ccw build` and `ccw sweep`. The page drawing version is unchanged, so upgrading forces no re-render of the archive.
