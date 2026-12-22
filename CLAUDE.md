@@ -43,7 +43,8 @@ failing) is still a bug to report.
 - Python 3.12+, **stdlib-only runtime**. Tests may import pytest, nothing else
   third-party.
 - **Oracle tests before implementation.** Never port tests from the specimen suite.
-- `uv` for everything (`uv run pytest`, `uv run pyright`, `uv run ruff check`).
+- `uv` for everything (`uv run pytest`, `uv run pyright`, `uv run ruff check`). On the
+  principal's Mac, tests and checks go through `tr-run` (`tr-run -- uv run pytest ...`).
   pyright strict + ruff are merge gates from commit one. Strict mode is enforced via
   `typeCheckingMode = "strict"` in pyproject; the pyright CLI has no `--strict` flag,
   so where contract docs say "pyright --strict" read "pyright in strict mode".
