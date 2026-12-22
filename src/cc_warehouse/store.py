@@ -9,7 +9,7 @@ import re
 import stat
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -52,6 +52,41 @@ class VerifyResult:
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+# Bytes held at a time by the readers below (#12213).
+FILE_BLOCK_BYTES = 1024 * 1024
+
+
+def file_blocks(path: Path, limit: int | None = None) -> Iterator[bytes]:
+    """A file's bytes in pieces, at most its first `limit`. One open: a file
+    replaced meanwhile (every writer here renames into place) is read as it was."""
+    left = limit
+    with path.open("rb") as handle:
+        while left is None or left > 0:
+            size = FILE_BLOCK_BYTES if left is None else min(FILE_BLOCK_BYTES, left)
+            block = handle.read(size)
+            if not block:
+                return
+            if left is not None:
+                left -= len(block)
+            yield block
+
+
+def passing(blocks: Iterable[bytes], update: Callable[[bytes], object]) -> Iterator[bytes]:
+    """`blocks` unchanged, each given to `update` (a digest's) as it passes: one
+    read of a file for its hash and for whatever consumes it."""
+    for block in blocks:
+        update(block)
+        yield block
+
+
+def sha256_file(path: Path, limit: int | None = None) -> str:
+    """`sha256_hex` of a file's bytes (its first `limit`), never holding them."""
+    digest = hashlib.sha256()
+    for block in file_blocks(path, limit):
+        digest.update(block)
+    return digest.hexdigest()
 
 
 # The name `atomic_write`'s mkstemp gives its temp file: `.<name>.<8 chars>.tmp`,

@@ -33,6 +33,7 @@ import json
 import os
 import sqlite3
 import subprocess
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -206,6 +207,14 @@ class Reads:
             return real_parse(data)
 
         monkeypatch.setattr(archive, "parse_session", counted_parse)
+        real_blocks = parser.parse_session_blocks
+
+        def counted_blocks(blocks: Iterable[bytes]) -> object:
+            self.parses += 1
+            return real_blocks(blocks)
+
+        # The full verify parses a file in blocks since #12213.
+        monkeypatch.setattr(archive, "parse_session_blocks", counted_blocks)
 
 
 # ---------------------------------------------------------------------------

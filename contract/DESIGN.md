@@ -2861,3 +2861,24 @@ The build's mid-run re-check now asks the head rule (`build.current_hash`) inste
 `latest_version`, or it would call each restored head superseded. `ccw repair` renders the
 head instead of the newest capture. `ccw render --session` on a refused copy is the
 existing silent no-op for a non-head. Tests: `tests/test_stored_head.py`.
+
+### 2026-12-22 - the parser and the full verify hold one line, not one file
+
+**What happened.** `ccw archive --verify` was stopped at 3.37 GB on a 4 GB machine (#12213).
+The parser held a payload's bytes, text, lines and entries at once, about 12 times the
+file's size, and the verify read every sub-agent and side file whole, outside its budget.
+
+**The rule.** `parser._iter_entries` is the one routing and reading path (R9), under
+`parse_session`, `parse_session_blocks`, `entries_of` and `build_conversation`. It takes the
+payload in blocks and yields one entry at a time. Lines are still cut where
+`str.splitlines()` cuts them, never at `\n` alone: `line_count` depends on it. The full verify
+feeds one read of the session file to the hash and the parser together, and hashes every
+other file in blocks. No check was dropped or weakened.
+
+**The limit, named.** The peak follows the longest line. A payload that may be one JSON
+document is still read whole, because `json` cannot read one value in pieces: that is a
+first line that is not JSON on its own, or a `loglines` object with nothing after it.
+`build_conversation` still keeps the whole conversation, so rendering is not covered here.
+
+**What pins it.** `tests/reference_parser.py` is 0.1.13's parser, frozen; every answer must
+equal it, however the payload is cut. Tests: `tests/test_parser_streaming.py`.

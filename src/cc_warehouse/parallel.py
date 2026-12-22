@@ -68,6 +68,9 @@ class Read[R]:
 # and the 8 largest heads checked 16 at a time reached 2.4 GB. Nothing bounded
 # that as sessions grow; with the cap the peak stays near this many payload
 # bytes times the parse overhead. An item heavier than the cap runs alone.
+# Since #12213 the full verify holds one line of a session file, not the file, so
+# its weights (`archive.payload_bytes`) are an upper bound: a generated 2.2 GB
+# archive with 16 threads on Linux peaked at 403 MB, where 0.1.13 took 2,804 MB.
 READ_BUDGET_BYTES = 256 * 1024 * 1024
 
 

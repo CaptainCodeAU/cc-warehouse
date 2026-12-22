@@ -3,10 +3,12 @@
 Slice 3. SPEC section 6 (KEEP/CHANGE verdicts), DESIGN section 4 (parse ONCE).
 """
 
+import codecs
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from itertools import chain
 from typing import cast
 
 # SPEC 6: commit output from a tool_result string, `[branch sha] message`. The
@@ -66,67 +68,21 @@ def _as_nonempty_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _entries_from_jsonl(text: str) -> tuple[list[dict[str, object]], int]:
-    """Parse raw JSONL text into entry dicts.
-
-    Blank lines carry no data and are neither entries nor errors. A line that
-    fails to parse as JSON, or parses but is not an object, yields no entry
-    and is counted as skipped (F6): every non-blank line maps to exactly one
-    of {usable entry, skipped}. Pathologically deep nesting can overflow the
-    interpreter stack (RecursionError) rather than raise JSONDecodeError; that
-    is also unparseable-as-an-entry and counted as skipped, never left to
-    crash the parser.
-    """
-    entries: list[dict[str, object]] = []
-    skipped = 0
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except (json.JSONDecodeError, RecursionError):
-            skipped += 1
-            continue
-        if isinstance(obj, dict):
-            entries.append(cast(dict[str, object], obj))
-        else:
-            skipped += 1
-    return entries, skipped
+def _summary_text(entry: dict[str, object]) -> str | None:
+    """A `type: summary` line's summary field, when it is not blank."""
+    if entry.get("type") != "summary":
+        return None
+    summary = _as_nonempty_str(entry.get("summary"))
+    return summary if summary is not None and summary.strip() else None
 
 
-def _entries_from_loglines(raw_entries: list[object]) -> tuple[list[dict[str, object]], int]:
-    """Treat a `loglines` array like JSONL lines: each item is one logical line."""
-    entries: list[dict[str, object]] = []
-    skipped = 0
-    for item in raw_entries:
-        if isinstance(item, dict):
-            entries.append(cast(dict[str, object], item))
-        else:
-            skipped += 1
-    return entries, skipped
-
-
-def _summary_candidate(entries: list[dict[str, object]]) -> str | None:
-    """SPEC 8 priority: first `type: summary` line's summary field; else the
-    first non-meta user message whose text does not start with '<' (task
+def _user_text(entry: dict[str, object]) -> str | None:
+    """A non-meta user message's text, when it does not start with '<' (task
     notifications and command output are machine text, never summaries)."""
-    for entry in entries:
-        if entry.get("type") == "summary":
-            summary = _as_nonempty_str(entry.get("summary"))
-            if summary is not None and summary.strip():
-                return summary
-    for entry in entries:
-        if entry.get("type") != "user" or entry.get("isMeta") is True:
-            continue
-        message = entry.get("message")
-        content: object = None
-        if isinstance(message, dict):
-            content = cast(dict[str, object], message).get("content")
-        text = extract_text(content)
-        if text and not text.startswith("<"):
-            return text
-    return None
+    if entry.get("type") != "user" or entry.get("isMeta") is True:
+        return None
+    text = extract_text(_message_content(entry))
+    return text if text and not text.startswith("<") else None
 
 
 def _assistant_content_is_substantive(content: object) -> bool:
@@ -146,32 +102,23 @@ def _assistant_content_is_substantive(content: object) -> bool:
     return False
 
 
-def _has_substantial_engagement(entries: list[dict[str, object]]) -> bool:
-    """SPEC 8 amendment (DESIGN 15, 2026-09-01): True once the assistant has
-    produced real content (text or a tool call) in at least two separate turns.
+def _is_substantive_reply(entry: dict[str, object]) -> bool:
+    """One assistant turn with real content (text or a tool call). SPEC 8
+    amendment (DESIGN 15, 2026-09-01): two of these make a session with no
+    summary candidate worth rendering.
 
-    Only consulted when `_summary_candidate` found nothing: that signal answers
-    "does this session have a good display title", a DIFFERENT question from
-    "is this session worth rendering". A session started by a slash command and
-    then run autonomously has no qualifying user text (command text is
-    `<`-prefixed, excluded on purpose) even when the assistant did substantial
-    real work afterward - the original rule hid those sessions permanently,
-    with zero warning, confirmed on real archive data (a 1,010-line, 216-turn
-    session among them). A single assistant turn still reads as a stub (matches
-    the pre-existing `(no summary)` fixture), so the bar is two, not one."""
-    seen = 0
-    for entry in entries:
-        if entry.get("type") != "assistant":
-            continue
-        message = entry.get("message")
-        if not isinstance(message, dict):
-            continue
-        content = cast(dict[str, object], message).get("content")
-        if _assistant_content_is_substantive(content):
-            seen += 1
-            if seen >= 2:
-                return True
-    return False
+    Only consulted when there is no candidate: that signal answers "does this
+    session have a good display title", a DIFFERENT question from "is this
+    session worth rendering". A session started by a slash command and then run
+    autonomously has no qualifying user text (command text is `<`-prefixed,
+    excluded on purpose) even when the assistant did substantial real work
+    afterward - the original rule hid those sessions permanently, with zero
+    warning, confirmed on real archive data (a 1,010-line, 216-turn session
+    among them). A single assistant turn still reads as a stub (matches the
+    pre-existing `(no summary)` fixture), so the bar is two, not one."""
+    return entry.get("type") == "assistant" and _assistant_content_is_substantive(
+        _message_content(entry)
+    )
 
 
 # U+FFFD, what the Unicode standard defines for a character that cannot be
@@ -226,81 +173,222 @@ def _scrub_surrogates(value: object) -> tuple[object, int]:
     return value, 0
 
 
-def _extract_entries(data: bytes) -> tuple[list[dict[str, object]], int, int, int]:
-    """Route a raw payload to (entries, line_count, skipped_lines, unencodable).
+# Bytes read, decoded and split at a time (#12213). What the parser holds is one
+# block in these forms plus the line being assembled, never the payload.
+BLOCK_BYTES = 1024 * 1024
 
-    Shared by parse_session and build_conversation so the JSONL-vs-loglines
-    routing has one implementation (R9): a whole-payload JSON object carrying a
-    `loglines` key is parsed like JSONL over that list; ordinary JSONL routes to
-    the line-by-line path because the payload as a whole does not parse as a
-    single JSON object with that key (a one-line JSONL entry that itself carries
-    a top-level `loglines` field is a theoretical exception to this routing).
-    Malformed lines are counted (skipped_lines), never silently dropped (F6).
-    """
-    # utf-8-sig strips a leading UTF-8 BOM if present (and behaves exactly
-    # like utf-8 otherwise), so a BOM never knocks the routing check below off
-    # course (F6).
-    text = data.decode("utf-8-sig", errors="replace")
-    stripped = text.strip()
+_BOM = b"\xef\xbb\xbf"
 
-    whole: object | None = None
-    if stripped.startswith("{"):
-        try:
-            whole = json.loads(text)
-        except (json.JSONDecodeError, RecursionError):
-            whole = None
-
-    if isinstance(whole, dict) and "loglines" in whole:
-        whole_dict = cast(dict[str, object], whole)
-        raw_loglines = whole_dict["loglines"]
-        if isinstance(raw_loglines, list):
-            raw_entries = cast(list[object], raw_loglines)
-            entries, skipped_lines = _entries_from_loglines(raw_entries)
-            entries, unencodable, too_deep = _scrubbed_entries(entries)
-            return entries, len(raw_entries), skipped_lines + too_deep, unencodable
-        # Present but not a list: a malformed payload, not an empty one. Counted
-        # so it is never indistinguishable from a genuinely empty session (F6).
-        return [], 1, 1, 0
-
-    entries, skipped_lines = _entries_from_jsonl(text)
-    entries, unencodable, too_deep = _scrubbed_entries(entries)
-    return entries, len(text.splitlines()), skipped_lines + too_deep, unencodable
+# The one-character line boundaries of `str.splitlines()`. The parser's lines
+# are ITS lines, not `\n` lines: `line_count` and `skipped_lines` come from it.
+_LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 
-def _scrubbed_entries(
-    entries: list[dict[str, object]],
-) -> tuple[list[dict[str, object]], int, int]:
-    """Scrub every entry, summing what was replaced. One call site per routing
-    branch, so both parse_session and build_conversation inherit it (R9).
+@dataclass
+class _Counts:
+    """What reading a payload counted beside its entries (F6)."""
 
-    Returns (entries, replaced, too_deep). An entry nested deeper than the
-    recursive scrub can walk is dropped and counted in too_deep, which callers
-    add to skipped_lines (F6): on Python 3.14 json.loads guards the C stack,
-    not the recursion limit, so such a line can DECODE and only fail here."""
-    out: list[dict[str, object]] = []
-    total = 0
-    too_deep = 0
-    for item in entries:
-        try:
-            scrubbed, count = _scrub_surrogates(item)
-        except RecursionError:
-            too_deep += 1
+    lines: int = 0
+    skipped: int = 0
+    unencodable: int = 0
+
+
+def _blocks_of(data: bytes) -> Iterator[bytes]:
+    for start in range(0, len(data), BLOCK_BYTES):
+        yield data[start : start + BLOCK_BYTES]
+
+
+def _decoded(blocks: Iterable[bytes]) -> Iterator[str]:
+    """The payload's text in pieces, equal to
+    `data.decode("utf-8-sig", errors="replace")` when joined.
+
+    The BOM is taken off here, not by the `utf-8-sig` incremental decoder: that
+    one swallows a payload which ends inside a BOM, where the whole-payload
+    decode gives a replacement character. A leading BOM must never knock the
+    routing check off course (F6)."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    head = b""
+    started = False
+    for block in blocks:
+        if started:
+            yield decoder.decode(block)
             continue
-        out.append(cast(dict[str, object], scrubbed))
-        total += count
-    return out, total, too_deep
+        head += block
+        if len(head) >= len(_BOM):
+            started = True
+            yield decoder.decode(head.removeprefix(_BOM))
+            head = b""
+    yield decoder.decode(head, True)
+
+
+def _split_lines(texts: Iterable[str]) -> Iterator[str]:
+    """`"".join(texts).splitlines(keepends=True)`, holding one line at a time."""
+    pending: list[str] = []
+    for piece in texts:
+        text = piece
+        if not text:
+            continue
+        if pending and pending[-1][-1] == "\r":
+            # A `\r` that ended the last piece: one break with a `\n` after it.
+            if text[0] == "\n":
+                pending.append("\n")
+                text = text[1:]
+            yield "".join(pending)
+            pending.clear()
+        parts = text.splitlines(keepends=True)
+        if not parts:
+            continue
+        last = parts.pop()
+        for part in parts:
+            pending.append(part)
+            yield "".join(pending)
+            pending.clear()
+        pending.append(last)
+        if last[-1] in _LINE_BREAKS and last[-1] != "\r":
+            yield "".join(pending)
+            pending.clear()
+    if pending:
+        yield "".join(pending)
+
+
+def _may_be_one_document(lines: Iterator[str], seen: list[str]) -> bool:
+    """Could the WHOLE payload be one JSON object with a `loglines` key?
+
+    Reads only as far as the answer needs, putting every line it took in `seen`.
+    False is certain: a JSON document ends at its closing brace, so a first line
+    that is complete on its own, with anything but blanks after it, makes the
+    whole payload fail to parse ("Extra data"). True means only that
+    `json.loads` must be asked."""
+    for line in lines:
+        seen.append(line)
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("{"):
+            return False
+        try:
+            first: object = json.loads(stripped)
+        except (json.JSONDecodeError, RecursionError):
+            return True
+        if not isinstance(first, dict) or "loglines" not in first:
+            return False
+        break
+    else:
+        return False
+    for line in lines:
+        seen.append(line)
+        if line.strip():
+            return False
+    return True
+
+
+def _one_document(data: bytes) -> dict[str, object] | None:
+    """The whole payload as one JSON object carrying `loglines`, else None."""
+    try:
+        whole: object = json.loads(data.decode("utf-8-sig", errors="replace"))
+    except (json.JSONDecodeError, RecursionError):
+        return None
+    if isinstance(whole, dict) and "loglines" in whole:
+        return cast(dict[str, object], whole)
+    return None
+
+
+def _iter_entries(source: Iterable[bytes], counts: _Counts) -> Iterator[dict[str, object]]:
+    """Route a raw payload to its entries, one at a time, counting as it goes.
+
+    The ONE implementation of the JSONL-vs-loglines routing (R9), under
+    parse_session, entries_of and build_conversation alike: a whole-payload JSON
+    object carrying a `loglines` key is parsed like JSONL over that list;
+    everything else is read line by line. `counts` is complete only once this is
+    exhausted.
+
+    HOLDS ONE LINE, NOT THE PAYLOAD (#12213): 0.1.13 held the bytes, the text,
+    every line and every entry at once, 12 times a file's size. The exception is
+    a payload that may be one JSON document, which json cannot read in pieces.
+
+    Blank lines carry no data and are neither entries nor errors. Every other
+    line maps to exactly one of {usable entry, skipped} (F6): a line that fails
+    to parse, or is not an object, is counted as skipped. Pathologically deep
+    nesting raises RecursionError rather than JSONDecodeError, from the decode or
+    (on Python 3.14, where json.loads guards the C stack and not the recursion
+    limit) only from the scrub; both count as skipped, never crash the parser.
+    """
+    blocks = iter(source)
+    held: list[bytes] = []
+    routed = False
+
+    def reading() -> Iterator[bytes]:
+        for block in blocks:
+            if not routed:
+                held.append(block)
+            yield block
+
+    seen: list[str] = []
+    lines = _split_lines(_decoded(reading()))
+    one_document = _may_be_one_document(lines, seen)
+    routed = True
+    if one_document:
+        data = b"".join(chain(held, blocks))
+        held.clear()
+        whole = _one_document(data)
+        if whole is not None:
+            loglines = whole["loglines"]
+            if not isinstance(loglines, list):
+                # Present but not a list: a malformed payload, not an empty one.
+                # Counted so it is never indistinguishable from a genuinely
+                # empty session (F6).
+                counts.lines = counts.skipped = 1
+                return
+            items = cast(list[object], loglines)
+            counts.lines = len(items)
+            for item in items:
+                entry = _scrubbed_entry(item, counts)
+                if entry is not None:
+                    yield entry
+            return
+        seen.clear()
+        lines = _split_lines(_decoded(_blocks_of(data)))
+    held.clear()
+
+    for raw_line in chain(seen, lines):
+        counts.lines += 1
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            decoded: object = json.loads(line)
+        except (json.JSONDecodeError, RecursionError):
+            counts.skipped += 1
+            continue
+        entry = _scrubbed_entry(decoded, counts)
+        if entry is not None:
+            yield entry
+
+
+def _scrubbed_entry(value: object, counts: _Counts) -> dict[str, object] | None:
+    """One decoded line as an entry, or None with the skip counted (F6): not an
+    object, or nested deeper than the recursive scrub can walk."""
+    if not isinstance(value, dict):
+        counts.skipped += 1
+        return None
+    try:
+        scrubbed, replaced = _scrub_surrogates(cast(dict[str, object], value))
+    except RecursionError:
+        counts.skipped += 1
+        return None
+    counts.unencodable += replaced
+    return cast(dict[str, object], scrubbed)
 
 
 def entries_of(data: bytes) -> list[dict[str, object]]:
     """The payload's entries, routed exactly as parse_session routes them.
 
     Public since ticket 21: archive.py needs to look at raw entries to tell a
-    sub-agent transcript from a session, and reaching for `_extract_entries`
+    sub-agent transcript from a session, and reaching for `_iter_entries`
     across a module boundary would be private-API coupling. One routing
     implementation, one caller-visible name (R9).
     """
-    entries, _line_count, _skipped, _unencodable = _extract_entries(data)
-    return entries
+    return list(_iter_entries(_blocks_of(data), _Counts()))
 
 
 def parse_session(data: bytes) -> ParsedSession:
@@ -309,7 +397,14 @@ def parse_session(data: bytes) -> ParsedSession:
     Malformed lines are counted (skipped_lines), never silently dropped: the
     parseable lines are still parsed even when others fail (F6).
     """
-    entries, line_count, skipped_lines, unencodable = _extract_entries(data)
+    return parse_session_blocks(_blocks_of(data))
+
+
+def parse_session_blocks(blocks: Iterable[bytes]) -> ParsedSession:
+    """`parse_session` over a payload that arrives in pieces of any size, so a
+    caller reading a file never holds it (#12213). Same answer, however it is cut
+    (tests/test_parser_streaming.py)."""
+    counts = _Counts()
 
     session_uuid: str | None = None
     cwd: str | None = None
@@ -321,8 +416,20 @@ def parse_session(data: bytes) -> ParsedSession:
     model: str | None = None
     ai_title: str | None = None
     custom_title: str | None = None
+    # SPEC 8 priority: the first `type: summary` line anywhere in the payload,
+    # else the first qualifying user text. Both are kept until the end, because
+    # a summary line may come after the user text it outranks.
+    summary_line: str | None = None
+    user_text: str | None = None
+    substantive_replies = 0
 
-    for entry in entries:
+    for entry in _iter_entries(blocks, counts):
+        if summary_line is None:
+            summary_line = _summary_text(entry)
+            if user_text is None:
+                user_text = _user_text(entry)
+            if substantive_replies < 2 and _is_substantive_reply(entry):
+                substantive_replies += 1
         session_uuid = session_uuid or _as_nonempty_str(entry.get("sessionId"))
         cwd = cwd or _as_nonempty_str(entry.get("cwd"))
         slug = slug or _as_nonempty_str(entry.get("slug"))
@@ -350,10 +457,10 @@ def parse_session(data: bytes) -> ParsedSession:
                 first_ts = ts
             last_ts = ts
 
-    candidate = _summary_candidate(entries)
+    candidate = summary_line if summary_line is not None else user_text
     if candidate is None:
         summary = "(no summary)"
-        hidden = not _has_substantial_engagement(entries)
+        hidden = substantive_replies < 2
     else:
         trimmed = candidate.strip()
         if len(trimmed) > _SUMMARY_MAX_LEN:
@@ -370,9 +477,9 @@ def parse_session(data: bytes) -> ParsedSession:
         version=version,
         first_ts=first_ts,
         last_ts=last_ts,
-        line_count=line_count,
-        skipped_lines=skipped_lines,
-        unencodable_chars=unencodable,
+        line_count=counts.lines,
+        skipped_lines=counts.skipped,
+        unencodable_chars=counts.unencodable,
         summary=summary,
         hidden=hidden,
         model=model,
@@ -999,7 +1106,7 @@ def build_conversation(data: bytes) -> Conversation:
     real entry types and three content-block types outright, 62,577 entries
     across the corpus, with `loss: 0` recorded beside them.
     """
-    entries, _line_count, skipped_lines, unencodable = _extract_entries(data)
+    counts = _Counts()
     unknown: list[str] = []
 
     turns: list[Turn] = []
@@ -1029,7 +1136,7 @@ def build_conversation(data: bytes) -> Conversation:
         first_ts = None
         last_ts = None
 
-    for entry in entries:
+    for entry in _iter_entries(_blocks_of(data), counts):
         kind = entry.get("type")
         content = _message_content(entry)
         stamp = _as_nonempty_str(entry.get("timestamp"))
@@ -1167,8 +1274,8 @@ def build_conversation(data: bytes) -> Conversation:
         turns=tuple(turns),
         prompt_count=prompt_count,
         tool_call_count=tool_call_count,
-        skipped_lines=skipped_lines,
-        unencodable_chars=unencodable,
+        skipped_lines=counts.skipped,
+        unencodable_chars=counts.unencodable,
         # Sorted and de-duplicated for the manifest; the COUNT keeps every
         # occurrence, so ten of one new type reads as ten, not as one.
         unrecognised=tuple(sorted(set(unknown))),

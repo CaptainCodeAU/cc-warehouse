@@ -23,6 +23,7 @@ objects have no surviving source, and reversing the order loses them
 permanently.
 """
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -36,7 +37,7 @@ from typing import cast
 
 from cc_warehouse import build, catalog, external, parser, render, render_version, sidecars, store
 from cc_warehouse.config import Config, layout_problem
-from cc_warehouse.parser import parse_session
+from cc_warehouse.parser import parse_session, parse_session_blocks
 from cc_warehouse.reports import BatchReport, ItemOutcome
 
 _JSONL_SUFFIX = ".jsonl"
@@ -721,14 +722,23 @@ def _appended(data: bytes, record: dict[str, object]) -> bool:
     sha256, so the hash decides; size only picks which bytes to hash and says
     the file is longer. A larger file that is not an append is a change ccw did
     not make (tests/test_a82_held_growth_displaced.py)."""
+    return _grew(record, len(data), lambda size: store.sha256_hex(data[:size]))
+
+
+def _appended_file(path: Path, record: dict[str, object]) -> bool:
+    """`_appended` for a file on disk, hashed in pieces (#12213)."""
+    return _grew(record, path.stat().st_size, lambda size: store.sha256_file(path, size))
+
+
+def _grew(record: dict[str, object], length: int, prefix_sha: Callable[[int], str]) -> bool:
     size = record.get("bytes")
     sha = record.get("sha256")
     if not isinstance(size, int) or isinstance(size, bool) or not isinstance(sha, str):
         return False
     # R1 as amended: an ordering ("is it longer"), never equality by size.
-    if len(data) <= size:
+    if length <= size:
         return False
-    return store.sha256_hex(data[:size]) == sha
+    return prefix_sha(size) == sha
 
 
 def _changed(previous: dict[str, object], live: dict[str, object]) -> bool:
@@ -2458,7 +2468,8 @@ _Matches = Callable[[Path, str, object], bool]
 
 
 def _hash_matches(path: Path, sha256: str, _size: object) -> bool:
-    return store.sha256_hex(path.read_bytes()) == sha256
+    # In pieces: a sub-agent or side file is as large as a session (#12213).
+    return store.sha256_file(path) == sha256
 
 
 def _size_matches(path: Path, sha256: str, size: object) -> bool:
@@ -2505,10 +2516,13 @@ def verify_folder(
         return [FolderProblem(directory, "no session JSONL in the folder")]
 
     manifest_path = directory / _MANIFEST
-    data: bytes | None = None
+    actual: str | None = None
     if known is None:
-        data = jsonl.read_bytes()
-        meta = parse_session(data)
+        # One read feeds the parser and the hash, a block at a time: neither the
+        # payload nor its entries are ever held (#12213).
+        digest = hashlib.sha256()
+        meta = parse_session_blocks(store.passing(store.file_blocks(jsonl), digest.update))
+        actual = digest.hexdigest()
         hidden, first_ts, session_uuid = meta.hidden, meta.first_ts, meta.session_uuid
         matches: _Matches = _hash_matches
     else:
@@ -2533,10 +2547,10 @@ def verify_folder(
             problems.append(FolderProblem(directory, f"unreadable manifest: {exc}"))
             recorded = ""
         if recorded:
-            if data is not None:
-                # Already read for the parse; hashing it again from disk would
+            if actual is not None:
+                # Hashed during the parse; reading it again from disk would
                 # double the one large read on the full path.
-                same = recorded == store.sha256_hex(data)
+                same = recorded == actual
             else:
                 assert known is not None
                 same = matches(jsonl, recorded, known.sizes.get(recorded))
@@ -2587,7 +2601,7 @@ def _subagent_problems(
                     directory,
                     f"sub-agent {agent_id} does not match its hash",
                     path,
-                    _appended(path.read_bytes(), rec),
+                    _appended_file(path, rec),
                 )
             )
     return out
@@ -2705,18 +2719,25 @@ def _sole_jsonl(directory: Path) -> Path | None:
 
 
 def payload_bytes(directory: Path) -> int:
-    """How many bytes the full `verify_folder` will read and parse for this
-    folder's JSONL, for the pool's byte budget (ticket 46). One listing and
-    one stat; 0 when there is no JSONL or it cannot be stat-ed, because the
-    verify itself then reports that folder, and a weight never decides
-    anything but when a read may start."""
+    """The most bytes of files the full `verify_folder` holds at once for this
+    folder, for the pool's byte budget (ticket 46, #12213).
+
+    The session file counts whole, as the bound on its longest line (the parser
+    holds one line) and because one JSON document is held whole; the manifest is
+    read whole; every other file is hashed a block at a time, so only a block
+    counts. One listing and two stats; 0 when there is no JSONL, and 0 for a file
+    that cannot be stat-ed, because the verify itself then reports that folder,
+    and a weight never decides anything but when a read may start."""
     jsonl = _sole_jsonl(directory)
     if jsonl is None:
         return 0
-    try:
-        return jsonl.stat().st_size
-    except OSError:
-        return 0
+    total = store.FILE_BLOCK_BYTES
+    for path in (jsonl, directory / _MANIFEST):
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 def walk_folders(archive_root: Path) -> Iterator[Path]:

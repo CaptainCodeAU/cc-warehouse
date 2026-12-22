@@ -2806,6 +2806,11 @@ def _archive_body(config: Config, target: Path, zone: str, rebuild: bool, starte
     return 1 if report.failed else 0
 
 
+# Folders between two progress lines of `ccw archive --verify` (#12213): it runs
+# for an hour or more over a network share and said nothing until its total.
+VERIFY_PROGRESS_EVERY = 5_000
+
+
 def _archive_verify(target: Path, zone: str) -> int:
     """Archive integrity over a whole tree (ruling (b), 2026-08-02).
 
@@ -2821,7 +2826,8 @@ def _archive_verify(target: Path, zone: str) -> int:
     # as the walk goes (ticket 46, W-20260929-A91: 3h10m one folder at a time
     # on the network share). A folder whose read raised is one named problem,
     # and the rest are still checked (R10); before the pool it ended the run.
-    for chunk in parallel.chunks(list(archive.walk_folders(target))):
+    every = list(archive.walk_folders(target))
+    for chunk in parallel.chunks(every):
         checked = parallel.map_reads(
             lambda folder: archive.verify_folder(folder, zone), chunk, weigh=archive.payload_bytes
         )
@@ -2834,6 +2840,13 @@ def _archive_verify(target: Path, zone: str) -> int:
             for problem in found:
                 problems += 1
                 print(f"archive: {folder.parent.name}/{folder.name}: {problem}", file=sys.stderr)
+            if folders % VERIFY_PROGRESS_EVERY == 0:
+                print(
+                    f"archive: verify: {folders} of {len(every)} folders checked,"
+                    f" {problems} problems so far",
+                    file=sys.stderr,
+                    flush=True,
+                )
     if not folders:
         print(f"Error: no session folders under {target}", file=sys.stderr)
         return 2
