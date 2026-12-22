@@ -28,6 +28,24 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eighty-third handoff, 2026-12-23 (cc-warehouse-main: redesign stage 1 begun, 0.1.13 released)
+
+- **Stage 1 of the redesign started** on the principal's word (ccw db22973b Q1 (v2): A), record
+  #11540. The server container is Network_Plan's to build (#11547 there). This repo's code is
+  unchanged by stage 1 apart from the memory fix in the eighty-second entry.
+- **0.1.13 released** (`aa05464`, tag `v0.1.13`, by the job session cc-warehouse-main-ccw-release),
+  its PyPI wheel compared with the tag: 33 of 33 files equal. 0.1.14 the same, checked again by
+  cc-warehouse-main.
+- **release.yml split** (`a13ff12`, pushed by the principal): the build job holds no publish token,
+  and the publish job only downloads and uploads.
+- **The full verify on the server, 0.1.14, on a snapshot of the real archive:** 38,846 folders,
+  0 problems, exit 0, 18 min 54 s, peak 439 MB (reported by Network_Plan-main-ccw-server-build).
+  The last verify on the Mac, 20 Dec, read 38,373. Counted here from folder creation times: 473
+  folders were made between the two, which is the whole difference. Record #12213 is closed.
+- **What that does not show:** both runs found 0 problems, so it proves equal coverage, not that
+  the server catches a fault. A planted-fault run there is asked for.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Eighty-second handoff, 2026-12-22 (job session cc-warehouse-main-verify-memory: the full verify holds one line, not one file)
 
 - **The fault, record #12213.** `ccw archive --verify` was stopped at 3.37 GB on a 4 GB machine.
