@@ -28,6 +28,23 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eighty-second handoff, 2026-12-22 (job session cc-warehouse-main-verify-memory: the full verify holds one line, not one file)
+
+- **The fault, record #12213.** `ccw archive --verify` was stopped at 3.37 GB on a 4 GB machine.
+  The parser held each session file as bytes, text, lines and entries at once, and the verify
+  read every sub-agent and side file whole, outside its byte budget.
+- **Fix, `4f2e239`, released as 0.1.14 (`02effe9`, tag `v0.1.14`).** Decision and its limit:
+  `contract/DESIGN.md` section 15, 2026-12-22.
+- **Peak of the whole process**, generated 2.2 GB archive, Linux, 16 threads: 2,804 MB became
+  403 MB (164 MB with `MALLOC_ARENA_MAX=2`). One 136 MB file on the Mac: 994 MB became 48 MB.
+- **Same answers.** 3,030 real sessions (the 30 largest and 3,000 random of 6,181) parsed by
+  0.1.13 and 0.1.14: 0 different. Both versions' verify on 23 folders with planted faults: the
+  same lines, total and exit code. Suite: 2,539 passed, 1 skipped, over 4 shards.
+- **The new release.yml's first real run passed** (51059797009), so record #12198 is closed. The
+  PyPI wheel equals the tag, 33 of 33 files.
+- **Not done:** the verify of the real archive on the 4 GB server container.
+- Next: see the captain's log (`engage-go handoff`).
+
 ### Eighty-first handoff, 2026-12-17 (job session cc-warehouse-main-stored-head: only a stored version is the head)
 
 - **The fault.** The 17 Dec 2:00 AM sweep failed 4,551 sessions with "no bytes ... in the
