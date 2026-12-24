@@ -498,7 +498,9 @@ def _parent_folder(
         return None
     suffix = f"_{parent_uuid}"
     for child in project.iterdir():
-        if child.is_dir() and child.name.endswith(suffix):
+        # Name first: `is_dir` is a network round trip on a share, and asking it of
+        # every sibling cost one per session in the project, per sub-agent (#8759).
+        if child.name.endswith(suffix) and child.is_dir():
             return child
     return None
 

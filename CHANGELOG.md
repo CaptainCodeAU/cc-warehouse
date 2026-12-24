@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+Filing a sub-agent or a side file no longer asks the network drive about every session in the project to find one folder: the folder's name is checked first, and only the match is asked about.
+
 A transcript, sub-agent or side file is now read back from the drive and matched before it replaces the archive's copy. On 25 Dec 2026 the network drive accepted a 225 MB session, reported success, and kept 30 MB of it as zeros. A damaged write is now tried again, up to 3 times, then refused with the old copy kept. A copy that already lost blocks to zeros is mended by the next write of the same session, or by `ccw repair` from the original in `~/.claude`. Each case is logged with its time in `logs/capture.jsonl` as `write-fault`.
 
 A side file that Claude Code changes under a name the archive already holds (a saved file version, a tool result, a todo list) is now kept beside the first copy as `<name>.<sha12>`, instead of being refused with a desktop alert. Nothing is overwritten.
