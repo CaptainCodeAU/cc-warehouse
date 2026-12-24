@@ -2975,3 +2975,24 @@ with some session-owner lines taken out and nothing else, is the source byte for
 line's shape is claude-switcher's own (4 required keys, `via` optional, all strings, no key
 twice). Any other difference is a no. The strict answer stays the default, and stderr counts
 the two kinds of yes apart.
+
+### 2026-12-25 - a filed sub-agent is read back once a week, not every night
+
+Record: cc-warehouse #8759 (backlog 28.30). Session decision, inside ticket 37's follow-up.
+
+**What happened.** A sub-agent has no catalog row, so every sweep read every archived copy
+back over the share to find it unchanged: 3,496 files, 13.7 GB, on 25 Dec 2026.
+
+**The rule.** `filed.py` keeps a local note, `subagents-filed.json`: the sha256 of the
+payload, its meta and its companions, and the copy's path, size and the day it was last
+compared. A match costs one stat. Each copy is still read in full at least once in 7 days,
+on a weekday its hash picks, because that read finds and heals a damaged copy (#13012).
+
+**It is a note, never evidence (R5).** Unreadable, another archive root, a missing copy or
+one cut short: the full read runs. Orphans and refusals are never noted, so an orphan is
+offered again and a refusal is reported every sweep (F6). Size is used only to notice a
+copy shorter than was filed, an ordering and never identity (R1): equality is the hash's.
+
+**The limit, named.** Damage that keeps a copy's size is found within 7 days, not the next
+night. With `render_subagent_projections` on, the note is not used.
+Tests: `tests/test_filed_subagents.py`.

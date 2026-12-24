@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from cc_warehouse import capture, catalog, notify, parser, registry, sidecars, store
+from cc_warehouse import capture, catalog, filed, notify, parser, registry, sidecars, store
 from cc_warehouse.config import Config
 from cc_warehouse.reports import BatchReport, ItemOutcome
 
@@ -408,7 +408,9 @@ def _project_dir_of_subagent(path: Path) -> Path:
     return path.parent.parent.parent
 
 
-def _archive_subagent(config: Config, path: Path) -> ItemOutcome | None:
+def _archive_subagent(
+    config: Config, path: Path, note: filed.FiledSubagents | None = None
+) -> ItemOutcome | None:
     """A sub-agent transcript goes to its session's folder, not to the store.
 
     Sub-agents are NOT sessions (ticket 21a): they carry their PARENT'S
@@ -424,14 +426,18 @@ def _archive_subagent(config: Config, path: Path) -> ItemOutcome | None:
 
     try:
         data = path.read_bytes()
+        meta_path = path.parent / f"{path.stem}.meta.json"
+        meta = meta_path.read_bytes() if meta_path.is_file() else None
     except OSError as exc:
         return ItemOutcome(path.name, "error", f"unreadable: {exc}")
+    companions = capture.subagent_companions(path)
+    key = filed.key_of(data, meta, companions)
+    if note is not None and (held := note.holds(key)) is not None:
+        return ItemOutcome(path.name, "skipped_unchanged", str(held))
     if not archive.is_subagent(data):
         return None
     if config.archive_root is None:
         return ItemOutcome(path.name, "skipped", "sub-agent, but no archive_root is set")
-    meta_path = path.parent / f"{path.stem}.meta.json"
-    meta = meta_path.read_bytes() if meta_path.is_file() else None
     # The project dir is two levels above `subagents/`; deriving from the
     # sub-agent's own parent would produce a label made of the session uuid.
     #
@@ -460,18 +466,23 @@ def _archive_subagent(config: Config, path: Path) -> ItemOutcome | None:
             data,
             config.archive_timezone,
             meta=meta,
-            companions=capture.subagent_companions(path),
+            companions=companions,
             render_options=(
                 build.render_options(config) if config.render_subagent_projections else None
             ),
         )
     except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
         return ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}")
+    if note is not None:
+        # Only what the archive now holds byte for byte, in its session's own
+        # folder. An orphan stays out, so it is offered again once its session
+        # arrives; a refused one stays out, so every sweep still reports it (F6).
+        if result.refused or result.orphaned:
+            note.forget(key)
+        else:
+            note.add(key, result.jsonl, len(data))
     if result.unchanged:
-        # Ticket 37: sub-agents never enter the hash pre-filter (no catalog
-        # row; the follow-up is in that ticket), so every sweep reaches
-        # write_subagent for every one of them. An unchanged one must read as
-        # unchanged, not as archived (F6).
+        # Ticket 37: an unchanged one must read as unchanged, not as archived (F6).
         return ItemOutcome(path.name, "skipped_unchanged", str(result.directory))
     if result.refused:
         # Sub-agents have no manifest.json to record a refusal in, so the
@@ -691,11 +702,13 @@ def _is_error(outcome: ItemOutcome | None) -> bool:
     return outcome is not None and outcome.action == "error"
 
 
-def _subagent_attempt(config: Config, path: Path) -> tuple[ItemOutcome, bool]:
+def _subagent_attempt(
+    config: Config, path: Path, note: filed.FiledSubagents | None
+) -> tuple[ItemOutcome, bool]:
     """A deferred item: the sub-agent writer, or the ordinary capture when the
     payload turns out not to be a sub-agent. The flag says which ran, because
     only the capture path's failures have ever been logged (ticket 42 #3)."""
-    handled = _archive_subagent(config, path)
+    handled = _archive_subagent(config, path, note)
     if handled is not None:
         return handled, False
     return _capture_attempt(config, path), True
@@ -1627,14 +1640,20 @@ def sweep(
                     deferred.append(path)
                     continue
                 outcomes.append(_capture_item(config, path, guard))
-            for index, path in enumerate(deferred):
-                progress.at("sub-agents", len(deferred), index)
-                outcome, via_capture = guard.run(
-                    path.name, functools.partial(_subagent_attempt, config, path), _subagent_failed
-                )
-                if via_capture and outcome.action == "error":
-                    _log_item_failure(config, path, outcome.detail)
-                outcomes.append(outcome)
+            note = _filed_note(config)
+            try:
+                for index, path in enumerate(deferred):
+                    progress.at("sub-agents", len(deferred), index)
+                    outcome, via_capture = guard.run(
+                        path.name,
+                        functools.partial(_subagent_attempt, config, path, note),
+                        _subagent_failed,
+                    )
+                    if via_capture and outcome.action == "error":
+                        _log_item_failure(config, path, outcome.detail)
+                    outcomes.append(outcome)
+            finally:
+                _save_note(note)
             # PASS THREE (ticket 38), over EVERY session path the walk yielded,
             # including the ones the pre-filter reported `skipped_unchanged`. A
             # sidecar can arrive after the last capture with the transcript's hash
@@ -1842,6 +1861,24 @@ def _plan_memory(config: Config, walk_root: Path) -> list[ItemOutcome]:
                 ItemOutcome(project_dir.name, "would-archive-memory", f"{len(files)} file(s)")
             )
     return out
+
+
+def _filed_note(config: Config) -> filed.FiledSubagents | None:
+    """The note of sub-agents already filed, or None where it would hide work:
+    with `render_subagent_projections` the pages must be compared as well."""
+    if config.archive_root is None or config.render_subagent_projections:
+        return None
+    return filed.FiledSubagents(config.root, config.archive_root)
+
+
+def _save_note(note: filed.FiledSubagents | None) -> None:
+    """A note that cannot be saved costs the next sweep its time, never an item."""
+    if note is None:
+        return
+    try:
+        note.save()
+    except OSError as exc:
+        print(f"sweep: {filed.FILED_FILE}: not recorded: {exc}", file=sys.stderr)
 
 
 def _subagent_failed(result: tuple[ItemOutcome, bool]) -> bool:
