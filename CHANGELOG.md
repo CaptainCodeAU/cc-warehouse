@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A workflow run's `journal.jsonl` is now kept in its session's own folder, under `workflows/<run>/`. It was captured as a session of its own, in a project named after the run. Those older `wf_` folders stay as they are.
+
 A file with no dates of its own, such as a workflow journal that carries a session's id, no longer counts as that session's newest version. Such a session had dropped out of nightly page updates and search.
 
 `ccw archive --to DIR` settles each session folder once per run. With the vault off, every old version of a session made it read the whole session from the folder again, twice (7,023 versions on one real archive). New flag `--marked`: re-hash sub-agents and side files only in folders changed since the last recorded check, for a run that `--verify` follows.

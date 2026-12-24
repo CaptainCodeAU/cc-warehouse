@@ -621,7 +621,9 @@ def _write_version(target: Path, data: bytes) -> str:
     return store.write_if_absent(version, data)
 
 
-def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
+def _mirror_tree(
+    destination: Path, source_dir: Path, *, wanted: Callable[[str], bool] | None = None
+) -> SidecarCopy:
     """Copy every file under `source_dir` to the same relative path under
     `destination`, skipping ignored names at any depth.
 
@@ -630,7 +632,8 @@ def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
     flatten the structure and drop the only record of it.
 
     Per-file failures are collected and the pass continues (R10). One unreadable
-    file must never cost a capture the other 2,083.
+    file must never cost a capture the other 2,083. `wanted` leaves out files
+    another copier carries, by file name.
     """
     try:
         candidates = sorted(source_dir.rglob("*"))
@@ -645,7 +648,7 @@ def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
         if any(part in sidecars.IGNORED for part in relative.parts):
             continue
         try:
-            if not source.is_file():
+            if (wanted is not None and not wanted(source.name)) or not source.is_file():
                 continue
             outcome = _write_one(destination, relative, source.read_bytes())
         except (OSError, ValueError) as exc:  # noqa: PERF203 - R10: name it and carry on
@@ -1537,9 +1540,28 @@ def copy_model_calls(session_dir: Path, source_dir: Path) -> SidecarCopy:
     return SidecarCopy(written, unchanged, tuple(refused), tuple(errors))
 
 
+def copy_workflow_files(session_dir: Path, source_dir: Path) -> SidecarCopy:
+    """Copy what `subagents/workflows/` holds beside its sub-agents, today each
+    run's `journal.jsonl`, into the session's own `workflows/` folder (#13052).
+
+    A journal is one line per step of a workflow run, no session. Copied like
+    every file there: listed in the manifest, and a journal that grew is kept
+    beside the first copy, never over it (`_write_one`).
+    """
+    copied = _mirror_tree(
+        session_dir / WORKFLOWS_DIR,
+        source_dir,
+        wanted=lambda name: not sidecars.subagent_child_is_known(name),
+    )
+    if copied.written:
+        mark_dirty(session_dir)
+    return copied
+
+
 def copy_session_extras(session_dir: Path, sidecar_dir: Path) -> dict[str, SidecarCopy]:
     """The two 2026-12-09 siblings, for one session: `subagents/model-calls/`
-    and `precompact.json` (record #10228). ONE implementation the hook, the
+    and `precompact.json` (record #10228), and since 2026-12-25 the files a
+    workflow run leaves beside its sub-agents (#13052). ONE implementation the hook, the
     sweep and the stranded pass all call (R9). Keyed by sidecar name, each
     copy's items relative to it, the shape every other copier reports in, so
     the callers log and fold them exactly as they do `tool-results/`.
@@ -1555,6 +1577,12 @@ def copy_session_extras(session_dir: Path, sidecar_dir: Path) -> dict[str, Sidec
         has_calls = False
     if has_calls:
         out[MODEL_CALLS_DIR] = copy_model_calls(session_dir, calls)
+    runs = sidecar_dir / SUBAGENTS_DIR / WORKFLOWS_DIR
+    try:
+        if runs.is_dir():
+            out[WORKFLOWS_DIR] = copy_workflow_files(session_dir, runs)
+    except OSError as exc:
+        out[WORKFLOWS_DIR] = SidecarCopy(errors=(f"{type(exc).__name__}: {exc}",))
     pending = sidecar_dir / PRECOMPACT_FILE
     try:
         if pending.is_file():
@@ -3109,6 +3137,7 @@ FOLDER_CONTENT_WRITERS = frozenset({
     "write_subagent",
     "write_companion_file",
     "copy_companion_dir",
+    "copy_workflow_files",
     "write_prompts",
     "write_custom_title",
 })

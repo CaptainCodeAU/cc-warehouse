@@ -182,6 +182,13 @@ def _copy_companion_dir(folder: Path, root: Path) -> None:
     archive.copy_companion_dir(folder, "tool-results", source)
 
 
+def _copy_workflow_files(folder: Path, root: Path) -> None:
+    source = root.parent / "src-workflows"
+    (source / "wf_1").mkdir(parents=True)
+    (source / "wf_1" / "journal.jsonl").write_bytes(b"{}\n")
+    archive.copy_workflow_files(folder, source)
+
+
 def _write_prompts(folder: Path, root: Path) -> None:
     archive.write_prompts(folder, b'{"display": "hi"}\n')
 
@@ -194,6 +201,7 @@ WRITER_CASES = {
     "write_subagent": _write_subagent,
     "write_companion_file": _write_companion_file,
     "copy_companion_dir": _copy_companion_dir,
+    "copy_workflow_files": _copy_workflow_files,
     "write_prompts": _write_prompts,
     "write_custom_title": _write_custom_title,
 }

@@ -3030,5 +3030,22 @@ entry: the journal became the head, and the real session left the nightly build 
 is what R12 already asked: recency is the payload's own time. The 2026-12-17 rule (stored
 rows first) still comes before it.
 
-**Not solved here:** a journal is still captured as a session of its own, in a `wf_` project.
+The cause, a journal captured as a session at all, is the next entry.
 Tests: `tests/test_stored_head.py`.
+
+### 2026-12-25 - a workflow journal is filed with its session
+
+Record: cc-warehouse #13052.
+
+**The rule.** Whatever `<uuid>/subagents/workflows/` holds that is not a sub-agent file
+(today `<run>/journal.jsonl`) is copied to `<session folder>/workflows/<run>/`, listed in the
+manifest, and a journal that grew is kept beside the first copy (the 2026-12-25 side-file
+rule). The sweep no longer captures it as a session: 59 of 59 on this machine had been, in
+projects named `wf_<id>`.
+
+**Never left out unless something else keeps it (R5).** With `archive_tool_results` off, no
+archive root, or a session whose transcript is packed (`.jsonl.zst`), the sidecar pass would
+not file it, so it is captured as before.
+
+**Not changed:** the `wf_` folders and rows already there. Nothing is deleted; the bytes will
+sit in both places. Tests: `tests/test_workflow_journals.py`.

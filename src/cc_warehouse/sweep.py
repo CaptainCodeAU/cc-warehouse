@@ -95,6 +95,7 @@ def _walk_source(
     skip_agents: bool = True,
     limit: int | None = None,
     include_project_memory: bool = False,
+    skip_workflow_files: bool = False,
 ) -> tuple[list[Path], list[ItemOutcome]]:
     """The jsonl transcripts under walk_root plus a NAMED error item per directory that
     could not be listed; both sorted for determinism, agent-* skipped.
@@ -115,7 +116,11 @@ def _walk_source(
 
     `include_project_memory` keeps a project's `memory/` folder in the walk. Only a
     PRESENCE question may ask for it (reconcile: is this transcript still on disk?);
-    every capture path keeps the default skip (W-20260930-A59, W-20261011-A03)."""
+    every capture path keeps the default skip (W-20260930-A59, W-20261011-A03).
+
+    `skip_workflow_files` leaves out a workflow run's journal (#13052): it is no
+    session, and the sidecar pass files it in its session's folder. Asked for only
+    where that pass runs (`_files_workflow_files`)."""
     if not walk_root.is_dir():
         return [], []
     errors: list[ItemOutcome] = []
@@ -143,11 +148,32 @@ def _walk_source(
             path = base / filename
             if not path.is_file():
                 continue
+            if skip_workflow_files and _is_filed_workflow_file(path):
+                continue
             found.append(path)
     transcripts = sorted(found)
     if limit is not None:
         transcripts = transcripts[:limit]
     return transcripts, sorted(errors, key=lambda outcome: outcome.item)
+
+
+def _files_workflow_files(config: Config) -> bool:
+    """Does this config run the pass that files a workflow's journal? Without it
+    the journal is captured as before: nothing else would keep it (R5)."""
+    return config.archive_root is not None and config.archive_tool_results
+
+
+def _is_filed_workflow_file(path: Path) -> bool:
+    """A non-sub-agent `.jsonl` inside `<uuid>/subagents/workflows/<run>/`, whose
+    session the sidecar pass will visit. A packed transcript (`.jsonl.zst`) is
+    never visited, so a journal beside one is still captured."""
+    runs = path.parent.parent
+    if runs.name != sidecars.WORKFLOWS_DIR or runs.parent.name != _SUBAGENTS_DIR_NAME:
+        return False
+    if sidecars.subagent_child_is_known(path.name):
+        return False
+    session = runs.parent.parent
+    return not session.with_name(f"{session.name}{_JSONL_SUFFIX}.zst").exists()
 
 
 def _cataloged_hashes(root: Path) -> frozenset[str]:
@@ -1490,7 +1516,10 @@ def plan(
     """
     walk_root = source if source is not None else _default_source()
     transcripts, outcomes = _walk_source(
-        walk_root, skip_agents=not config.archive_subagents, limit=limit
+        walk_root,
+        skip_agents=not config.archive_subagents,
+        limit=limit,
+        skip_workflow_files=_files_workflow_files(config),
     )
     already = cataloged_hashes_readonly(config.root)
     wanted = [p for p in transcripts if _in_window(p, window)]
@@ -1582,7 +1611,10 @@ def sweep(
         )
     try:
         transcripts, outcomes = _walk_source(
-            walk_root, skip_agents=not config.archive_subagents, limit=limit
+            walk_root,
+            skip_agents=not config.archive_subagents,
+            limit=limit,
+            skip_workflow_files=_files_workflow_files(config),
         )
         already_known = _cataloged_hashes(config.root)
         repair_heads = _multi_version_heads(config) if config.archive_root else {}
