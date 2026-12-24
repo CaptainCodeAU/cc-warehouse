@@ -41,6 +41,7 @@ from cc_warehouse import (
     search,
     share,
     status,
+    store,
     sweep,
 )
 from cc_warehouse.config import (
@@ -2475,6 +2476,20 @@ def _repair_body(config: Config, quiet: bool, started: float) -> int:
                 continue
             short = cast(str, row[0])
             head_hash = cast(str, row[1])
+            if config.archive_root is not None:
+                # #13012: the transcript itself, before anything is judged by it.
+                name = archive.restore_payload(
+                    folder, claude_home, session_uuid, head_hash, warehouse_root=config.root
+                )
+                if name is not None:
+                    _log_repair_outcome(
+                        config, "ok", short, f"restored from ~/.claude: {name}"
+                    )
+                    problems = archive.verify_folder(folder, zone)
+                    if not problems:
+                        fixed += 1
+                        unresolved.discard(session_uuid)
+                        continue
             copies_ok = any(
                 p.problem == "missing manifest.json" for p in problems
             ) and archive.copies_match_sources(folder, claude_home, session_uuid)
@@ -3629,12 +3644,39 @@ def _log_mark_failures(config: Config | None = None) -> None:
         )
 
 
+def _log_write_faults() -> None:
+    """Log every damaged write and healed copy of this process (#13012), each with
+    the time it was seen. On stderr too, which the scheduled jobs keep."""
+    faults = store.take_write_faults()
+    if not faults:
+        return
+    try:
+        root = load_config().root
+    except Exception:  # noqa: BLE001 - stderr below is the one place left to say it
+        root = None
+    for at, message in faults:
+        print(f"ccw: {at} {message}", file=sys.stderr)
+        if root is not None:
+            notify.append_log_under(
+                root,
+                {
+                    "at": at,
+                    "status": "write-fault",
+                    "session": None,
+                    "project": None,
+                    "message": message,
+                    "elapsed_ms": None,
+                },
+            )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch one ccw invocation; returns the process exit code."""
     try:
         return _dispatch(argv)
     finally:
         _log_mark_failures()
+        _log_write_faults()
 
 
 def _dispatch(argv: Sequence[str] | None = None) -> int:

@@ -361,6 +361,11 @@ clean (verified in a test sandbox). Now:
   old record. A longer file that is not the old bytes plus more is held. **Not
   covered:** `prompts.jsonl` and `custom-title.json`, which ccw itself rewrites; a
   change to either is adopted by the next render, and repair re-renders it too.
+- **A transcript with blocks of zeros is mended, since 2026-12-25 (#13012).** When the
+  archived JSONL is the source in `~/.claude` with some bytes turned to zero and nothing
+  else different, and that source hashes to the catalog's head, repair writes the source
+  back. Any other changed transcript stays held. Look for `write-fault` lines in
+  `logs/capture.jsonl`: each names a write the drive damaged, or a copy that was mended.
 - **An unreadable `manifest.json` is never replaced, and the folder is HELD.**
   `ccw build`, every sweep and the weekly `ccw archive --to` job skip that folder,
   write a `writer-held` line to `logs/capture.jsonl` (build and the archive job also say

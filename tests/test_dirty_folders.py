@@ -302,10 +302,10 @@ def test_a_failed_mark_is_logged_and_forces_the_full_check(
 
     real = store.atomic_write
 
-    def refuse_markers(path: Path, data: bytes) -> None:
+    def refuse_markers(path: Path, data: bytes, *, check: bool = False) -> None:
         if archive.DIRTY_DIR in path.parts:
             raise OSError(5, "Input/output error", str(path))
-        real(path, data)
+        real(path, data, check=check)
 
     monkeypatch.setattr(store, "atomic_write", refuse_markers)
     plant_parent(ccw_env, agent=AGENT_2)  # a new sub-agent: the writer must mark

@@ -23,6 +23,7 @@ objects have no surviving source, and reversing the order loses them
 permanently.
 """
 
+import errno
 import hashlib
 import json
 import re
@@ -414,17 +415,20 @@ def write_subagent(
     jsonl = directory / f"{agent_id}{_JSONL_SUFFIX}"
     replaced = refused_smaller = refused_equal_size = wrote = False
     if not jsonl.exists():
-        store.atomic_write(jsonl, data)
+        store.atomic_write(jsonl, data, check=True)
         wrote = True
     else:
         # R1 as amended: size answers "which of two payloads KNOWN to differ is
         # larger", never "are these the same bytes".
         existing_bytes = jsonl.read_bytes()
         if len(data) > len(existing_bytes):
-            store.atomic_write(jsonl, data)
+            store.atomic_write(jsonl, data, check=True)
             replaced = True
         elif len(data) < len(existing_bytes):
             refused_smaller = True
+        elif store.only_zeroed(existing_bytes, data):
+            _heal(jsonl, data)
+            replaced = True
         elif data != existing_bytes:
             # F1: equal size is not equal content. Same conservative branch as
             # smaller (R5) - see the docstring above.
@@ -433,13 +437,13 @@ def write_subagent(
     # Ticket 37: meta.json and the orphan note are compared before they are
     # written, like the JSONL above. Both used to be rewritten on every call.
     if meta is not None:
-        wrote |= store.write_if_changed(directory / _META, meta)
+        wrote |= store.write_if_changed(directory / _META, meta, check=True)
     # Ticket 38: `agent-<id>.forked-skill.json` and its `.marker.json` sibling,
     # 10 of each in the live tree and copied by nothing until now. Same argument
     # as meta.json - they are the only record of what the agent was set up to be,
     # so they travel with the payload rather than being left behind.
     for name, payload in companions:
-        wrote |= store.write_if_changed(directory / Path(name).name, payload)
+        wrote |= store.write_if_changed(directory / Path(name).name, payload, check=True)
 
     # Ticket 28.11. THE PAYLOAD THAT RENDERS IS THE ONE THAT SURVIVED (ticket 29's
     # lesson, applied here too): on a refusal this reads the JSONL back off disk
@@ -934,6 +938,19 @@ def write_stranded_file_history(archive_root: Path, source_dir: Path) -> Sidecar
     return copied
 
 
+class ArchivedCopyDiffers(OSError):
+    """The folder holds a session file, but not the bytes the catalog names, and
+    the vault cannot answer either (#13012: a write the network drive damaged)."""
+
+    def __init__(self, directory: Path, jsonl: Path, sha256: str) -> None:
+        super().__init__(
+            errno.EIO,
+            f"no bytes for {sha256[:12]}.jsonl in the vault, and the archived copy differs",
+            str(jsonl),
+        )
+        self.directory = directory
+
+
 def read_payload(
     config: Config,
     *,
@@ -979,13 +996,19 @@ def read_payload(
             # Mismatch: the archive holds SOMETHING, but not the session asked
             # for. Fall through to the store, which is still authoritative while
             # it exists; once it does not, the get below raises and says so.
+            try:
+                return store.get(config.root, sha256)
+            except OSError as exc:
+                raise ArchivedCopyDiffers(directory, candidate, sha256) from exc
     return store.get(config.root, sha256)
 
 
 # How long a writer waits for another writer of the SAME session to finish its
 # JSONL decision and write (W-20260929-A104). The held section is one compare
 # and at most one file write, seconds on the share for the largest sessions.
-_SESSION_LOCK_WAIT_S = 30.0
+# A checked write (#13012) reads the file back and may write it 3 times: about
+# 25 s for a 225 MB session on the network drive, measured 25 Dec 2026.
+_SESSION_LOCK_WAIT_S = 120.0
 _SESSION_LOCK_POLL_S = 0.05
 _PLAIN_STEM = re.compile(r"[A-Za-z0-9-]+")
 
@@ -1070,7 +1093,7 @@ def write_source(
 def _replace_if_larger(jsonl: Path, data: bytes) -> None:
     """`write_source`'s JSONL rule, run under `session_lock`."""
     if not jsonl.exists():
-        store.atomic_write(jsonl, data)
+        store.atomic_write(jsonl, data, check=True)
         return
     # The LARGER-wins half of write_session_folder's rule: size answers "which
     # of two payloads known to differ is larger", never "are these the same
@@ -1085,7 +1108,17 @@ def _replace_if_larger(jsonl: Path, data: bytes) -> None:
     # stopped being true the moment that function's rule got finer than this
     # one's).
     if len(data) > jsonl.stat().st_size:
-        store.atomic_write(jsonl, data)
+        store.atomic_write(jsonl, data, check=True)
+    elif store.only_zeroed(jsonl.read_bytes(), data):
+        _heal(jsonl, data)
+
+
+def _heal(jsonl: Path, data: bytes) -> None:
+    """Replace a transcript whose archived copy lost blocks to zeros (#13012), and
+    say so. The caller has asked `store.only_zeroed`: every byte the damaged copy
+    still holds is in `data`, so nothing is set aside."""
+    store.atomic_write(jsonl, data, check=True)
+    store.note_write_fault(f"healed: {jsonl}: blocks of zeros replaced from the same session")
 
 
 def write_not_a_session(archive_root: Path, data: bytes, *, stem: str) -> Path:
@@ -1110,7 +1143,7 @@ def write_not_a_session(archive_root: Path, data: bytes, *, stem: str) -> Path:
     make_folder(archive_root, directory)
     target = directory / f"{store.sha256_hex(data)[:12]}_{stem}{_JSONL_SUFFIX}"
     if not target.exists():
-        store.atomic_write(target, data)
+        store.atomic_write(target, data, check=True)
     return target
 
 
@@ -1147,7 +1180,7 @@ def write_history_snapshot(archive_root: Path, data: bytes) -> Path:
     target = history_snapshot_path(archive_root, data)
     make_folder(archive_root, target.parent)
     if not target.exists():
-        store.atomic_write(target, data)
+        store.atomic_write(target, data, check=True)
     return target
 
 
@@ -1259,7 +1292,7 @@ def write_prompts(session_dir: Path, data: bytes) -> bool:
     allowed to be wrong and fixed later, exactly as the ticket's own design
     notes state.
     """
-    wrote = store.write_if_changed(session_dir / PROMPTS_FILE, data)
+    wrote = store.write_if_changed(session_dir / PROMPTS_FILE, data, check=True)
     if wrote:
         mark_dirty(session_dir)
     return wrote
@@ -1275,7 +1308,7 @@ def write_custom_title(session_dir: Path, data: bytes) -> bool:
     level, the same layout `manifest.json`/`sidecars.json`/`prompts.jsonl`
     already use - it is one small file per session, never a subfolder.
     """
-    wrote = store.write_if_changed(session_dir / CUSTOM_TITLE_FILE, data)
+    wrote = store.write_if_changed(session_dir / CUSTOM_TITLE_FILE, data, check=True)
     if wrote:
         mark_dirty(session_dir)
     return wrote
@@ -1387,7 +1420,7 @@ def archive_project_memory(
                 errors.append(problem)
                 continue
             make_folder(archive_root, latest.parent)
-            written += store.write_if_changed(latest, data)
+            written += store.write_if_changed(latest, data, check=True)
         except OSError as exc:  # noqa: PERF203 - one bad file never costs the rest
             errors.append(f"{rel}: {exc}")
     return MemoryCopy(written, versions, tuple(errors))
@@ -1405,7 +1438,7 @@ def write_session_file(session_dir: Path, name: str, data: bytes) -> bool:
     """
     if name not in sidecars.PLAIN_FILES:
         raise ValueError(f"{name!r} is not a plain-file sidecar")
-    return store.write_if_changed(session_dir / name, data)
+    return store.write_if_changed(session_dir / name, data, check=True)
 
 
 def write_precompact(session_dir: Path, data: bytes) -> bool:
@@ -1433,7 +1466,7 @@ def write_precompact(session_dir: Path, data: bytes) -> bool:
     outcome = store.write_if_absent(history / name, data)
     if outcome == "refused":
         raise ValueError(f"{PRECOMPACT_HISTORY_DIR}/{name} holds different bytes")
-    latest = store.write_if_changed(session_dir / PRECOMPACT_FILE, data)
+    latest = store.write_if_changed(session_dir / PRECOMPACT_FILE, data, check=True)
     return latest or outcome == "wrote"
 
 
@@ -1522,7 +1555,7 @@ def _grow_one(destination_dir: Path, relative: Path, data: bytes) -> str:
     if held == data:
         return "unchanged"
     if len(data) > len(held) and store.sha256_hex(data[: len(held)]) == store.sha256_hex(held):
-        store.atomic_write(target, data)
+        store.atomic_write(target, data, check=True)
         return "wrote"
     return _write_version(target, data)
 
@@ -1777,11 +1810,14 @@ def write_session_folder(
         if jsonl.exists():
             existing_bytes = jsonl.read_bytes()
             if len(data) > len(existing_bytes):
-                store.atomic_write(jsonl, data)
+                store.atomic_write(jsonl, data, check=True)
                 replaced = True
             elif len(data) < len(existing_bytes):
                 # The conservative branch (R5/F7): keep what is there, and say so.
                 refused_smaller = True
+            elif store.only_zeroed(existing_bytes, data):
+                _heal(jsonl, data)
+                replaced = True
             elif data != existing_bytes:
                 # F1: equal SIZE must never stand in for equal CONTENT - only the
                 # smaller/larger ordering is licensed to read size as an answer at
@@ -1794,7 +1830,7 @@ def write_session_folder(
             # no-op. Rewriting them would churn a mtime a backup tool reads, for
             # nothing.
         else:
-            store.atomic_write(jsonl, data)
+            store.atomic_write(jsonl, data, check=True)
     refused = refused_smaller or refused_equal_size
 
     # On a refusal the folder renders from the payload ON DISK, not from the one
@@ -2045,9 +2081,42 @@ def restore_from_sources(
             make_folder(archive_root, aside.parent)
             store.write_if_absent(aside, current)
         make_below(session_dir, target.parent)
-        store.atomic_write(target, data)
+        store.atomic_write(target, data, check=True)
         restored.append(relative)
     return restored
+
+
+def restore_payload(
+    session_dir: Path,
+    claude_home: Path,
+    session_uuid: str,
+    head_hash: str,
+    *,
+    warehouse_root: Path,
+) -> str | None:
+    """Mend a session file the drive damaged, from its source in ~/.claude
+    (#13012). Returns the mended name, or None when nothing was done.
+
+    `restore_from_sources` for the transcript itself, with the catalog as the
+    record. It acts only when a source file hashes to exactly the catalog's head
+    (R1) and the archived copy is that source with bytes turned to zero
+    (`store.only_zeroed`). Any other difference stays held for a person (R5)."""
+    target = sole_jsonl(session_dir)
+    if target is None or store.sha256_file(target) == head_hash:
+        return None
+    for source in sorted((claude_home / "projects").glob(f"*/{session_uuid}*{_JSONL_SUFFIX}")):
+        try:
+            data = source.read_bytes()
+        except OSError:
+            continue
+        if store.sha256_hex(data) != head_hash:
+            continue
+        with session_lock(warehouse_root, target.stem):
+            if not store.only_zeroed(target.read_bytes(), data):
+                return None
+            _heal(target, data)
+        return target.name
+    return None
 
 
 def _with_subagents(manifest_bytes: bytes, records: list[dict[str, object]]) -> bytes:

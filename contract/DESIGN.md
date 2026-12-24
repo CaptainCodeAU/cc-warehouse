@@ -2902,3 +2902,31 @@ Decision:
    2026-12-09 entry. Transcripts and sub-agents keep their own rules.
 3. A refusal is left for one case: the version name itself holds other bytes. It is still
    logged, noted and alerted as before.
+
+### 2026-12-25 - bytes copied from a source are read back before they replace a copy
+
+Record: cc-warehouse #13012. Measured (25 Dec 2026): one archived session of 224,862,628
+bytes held 30,769,152 zero bytes in 117 blocks, each starting on a 16 KiB boundary. Write and
+fsync had both reported success, the size was right, and an equal-size offer was refused, so
+nothing could mend it. Cause: likely file-cache pages lost on their way to the network drive;
+not proved.
+
+Decision:
+1. `store.atomic_write(..., check=True)` closes the temp file, opens it again past the file
+   cache where the system allows it, and compares every byte with what was meant. A damaged
+   one is written again, 3 tries in all, then raises; the old copy stays (R5). Every writer of
+   source bytes uses it: transcripts, sub-agents, side files, the vault. Generated pages do
+   not: they can be drawn again.
+2. A copy that is the offered bytes with some turned to zero, and nothing else different, is
+   replaced by the offer. This narrows the equal-size refusal (ticket 30, 2026-08-23) for that
+   one shape, where every byte that says something is in both. Any other equal-size difference
+   is still refused.
+3. `ccw repair` mends the same shape for an ended session, from a source file in `~/.claude`
+   that hashes to the catalog's head. A build that cannot read such a session holds its folder,
+   so repair checks it even outside its 25 newest folders.
+4. Every damaged write and every mended copy is one `write-fault` line in
+   `logs/capture.jsonl`, with the time and the byte ranges.
+
+The limit, named: a read past this machine's cache proves what the drive answers then, not
+what its disk holds later. The weekly full verify is still the check for that.
+Tests: `tests/test_checked_writes.py`.

@@ -3,16 +3,19 @@
 Slice 1 (the trial run). DESIGN sections 1-2 and 13; rules R1, R2, R4, R14.
 """
 
+import errno
 import hashlib
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 try:  # POSIX. Without it, locks use the labelled PID FALLBACK below.
     import fcntl
@@ -103,7 +106,99 @@ def is_temp_name(name: str) -> bool:
     return bool(_TEMP_NAME.match(name))
 
 
-def atomic_write(path: Path, data: bytes) -> None:
+# A write larger than one piece goes to disk in pieces, past this machine's file
+# cache where the system allows it (#13012): on 25 Dec 2026 a 225 MB write to the
+# network drive lost 117 page-aligned blocks, and write and fsync both reported
+# success. Measured that day on the same drive: 9 to 26 s in pieces, 15 to 17 s whole.
+WRITE_PIECE_BYTES = 8 * 1024 * 1024
+# How many times a checked write is tried before it raises.
+_CHECKED_TRIES = 3
+_COMPARE_BYTES = 16 * 1024
+
+_write_faults: list[tuple[str, str]] = []
+
+
+def note_write_fault(message: str) -> None:
+    """Remember a damaged write or a healed copy, with the time it was seen, for
+    the CLI to log (`take_write_faults`). This module knows no warehouse root."""
+    _write_faults.append((datetime.now(UTC).isoformat(), message))
+
+
+def take_write_faults() -> list[tuple[str, str]]:
+    """This process's (time, message) faults since the last call, and forget them."""
+    out = list(_write_faults)
+    _write_faults.clear()
+    return out
+
+
+def _past_cache(fd: int) -> None:
+    """Best effort: make this descriptor's reads and writes skip the file cache."""
+    try:
+        no_cache = cast(int | None, getattr(fcntl, "F_NOCACHE", None))
+        if fcntl is not None and no_cache is not None:  # macOS
+            fcntl.fcntl(fd, no_cache, 1)
+        elif sys.platform == "linux":
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    except OSError:
+        pass
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    if len(data) > WRITE_PIECE_BYTES:
+        _past_cache(fd)
+    left = memoryview(data)
+    while left:
+        left = left[os.write(fd, left[:WRITE_PIECE_BYTES]) :]
+    os.fsync(fd)
+
+
+def _damage(path: Path, data: bytes) -> str | None:
+    """None when the file, opened again and read past the cache, is exactly
+    `data`; otherwise which bytes differ, for the log."""
+    ranges: list[list[int]] = []
+    zeros = True
+    meant = memoryview(data)
+    at = 0
+    with path.open("rb", buffering=0) as handle:
+        _past_cache(handle.fileno())
+        while block := handle.read(FILE_BLOCK_BYTES):
+            if block != meant[at : at + len(block)]:
+                for start in range(0, len(block), _COMPARE_BYTES):
+                    part = block[start : start + _COMPARE_BYTES]
+                    if part == meant[at + start : at + start + len(part)]:
+                        continue
+                    zeros = zeros and not any(part)
+                    if ranges and ranges[-1][1] == at + start:
+                        ranges[-1][1] += len(part)
+                    else:
+                        ranges.append([at + start, at + start + len(part)])
+            at += len(block)
+    if at == len(data) and not ranges:
+        return None
+    if at != len(data):
+        return f"{at} bytes on disk, {len(data)} written"
+    shown = ", ".join(f"{first}-{last}" for first, last in ranges[:20])
+    more = f" and {len(ranges) - 20} more" if len(ranges) > 20 else ""
+    kind = "zeros" if zeros else "wrong bytes"
+    return f"{kind} in {len(ranges)} range(s): {shown}{more}"
+
+
+def only_zeroed(held: bytes, offered: bytes) -> bool:
+    """True when `held` is `offered` with some bytes turned to zero and nothing
+    else different: the shape of a lost write (#13012). Replacing it then loses
+    nothing, because every byte that says something is in `offered` too. False for
+    equal bytes, for unequal sizes, and for any other difference (R5)."""
+    if len(held) != len(offered) or held == offered:
+        return False
+    for start in range(0, len(held), _COMPARE_BYTES):
+        have = held[start : start + _COMPARE_BYTES]
+        want = offered[start : start + _COMPARE_BYTES]
+        if have != want and any(h and h != w for h, w in zip(have, want, strict=True)):
+            return False
+    return True
+
+
+def atomic_write(path: Path, data: bytes, *, check: bool = False) -> None:
     """The one sanctioned file-write primitive: tmp file in the same dir, then os.replace.
 
     Overwriting PRESERVES the target's mode (decided 2026-07-19, principal): os.replace
@@ -111,16 +206,25 @@ def atomic_write(path: Path, data: bytes) -> None:
     file silently changed permissions on every rewrite (an executable lost +x, a
     group-readable memory file became owner-only). A brand-new file keeps mkstemp's
     restrictive default; only an existing target's mode is carried over.
+
+    `check` (#13012) is for bytes that must not be lost: a transcript, a sub-agent,
+    any file copied from its source. The temp file is closed, opened again and read
+    past the cache, and replaces the target only when it holds exactly `data`. A
+    damaged one is written again, then raises OSError, and the old target stays.
+    A generated page is not checked: it can be drawn again, and the extra read
+    costs about 60 ms a file on the network drive.
     """
     # Never `._...`: Samba on the archive share refuses any name starting with
     # `._` (macOS metadata), so `_index.md` failed with EACCES (2026-11-02). The
     # extra `ccw` keeps the shape `is_temp_name` knows.
     lead = ".ccw" if path.name.startswith("_") else "."
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{lead}{path.name}.", suffix=".tmp")
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
+    try:
+        _write_all(fd, data)
+    finally:
+        os.close(fd)
+    if check:
+        _prove(Path(tmp), path, data)
     try:
         os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
     except OSError:
@@ -128,7 +232,31 @@ def atomic_write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def write_if_changed(path: Path, data: bytes) -> bool:
+def _prove(tmp: Path, target: Path, data: bytes) -> None:
+    """Raise unless `tmp` holds `data`, writing it again while tries are left."""
+    for attempt in range(1, _CHECKED_TRIES + 1):
+        damage = _damage(tmp, data)
+        if damage is None:
+            return
+        note_write_fault(
+            f"damaged write, try {attempt} of {_CHECKED_TRIES}: {target}: {damage}"
+        )
+        # On the last try this empties the file: nothing deletes it (R4), and a
+        # damaged copy of a large session must not stay behind on every attempt.
+        fd = os.open(tmp, os.O_WRONLY | os.O_TRUNC)
+        try:
+            if attempt < _CHECKED_TRIES:
+                _write_all(fd, data)
+        finally:
+            os.close(fd)
+    raise OSError(
+        errno.EIO,
+        f"the drive did not keep what was written, {_CHECKED_TRIES} times; not replaced",
+        str(target),
+    )
+
+
+def write_if_changed(path: Path, data: bytes, *, check: bool = False) -> bool:
     """atomic_write, skipped when the target already holds the same bytes.
 
     Returns True when it wrote. The compare reads the full file, never a size
@@ -144,7 +272,7 @@ def write_if_changed(path: Path, data: bytes) -> bool:
             return False
     except OSError:
         pass
-    atomic_write(path, data)
+    atomic_write(path, data, check=check)
     return True
 
 
@@ -180,7 +308,7 @@ def write_if_absent(path: Path, data: bytes) -> Literal["wrote", "unchanged", "r
         pass
     except OSError:
         return "refused"
-    atomic_write(path, data)
+    atomic_write(path, data, check=True)
     return "wrote"
 
 
@@ -219,7 +347,7 @@ def put(root: Path, data: bytes, ext: str = ".jsonl") -> PutResult:
     if path.exists():
         return PutResult(digest, False, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, data)
+    atomic_write(path, data, check=True)
     return PutResult(digest, True, path)
 
 

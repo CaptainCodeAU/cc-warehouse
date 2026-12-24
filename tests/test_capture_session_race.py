@@ -88,11 +88,11 @@ def _race(
     paused = threading.Event()
     go_on = threading.Event()
 
-    def racing(path: Path, data: bytes) -> None:
+    def racing(path: Path, data: bytes, *, check: bool = False) -> None:
         if path.name == f"{UUID}.jsonl" and data == OLDER and not paused.is_set():
             paused.set()
             assert go_on.wait(30), "the race harness never released the older write"
-        real(path, data)
+        real(path, data, check=check)
 
     monkeypatch.setattr(store, "atomic_write", racing)
     errors: list[BaseException] = []

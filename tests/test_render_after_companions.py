@@ -148,10 +148,10 @@ def slow_companion_copies(
     paused = 0
     companion_dirs = set(archive.COMPANION_MANIFEST_KEYS)
 
-    def atomic_write(path: Path, data: bytes) -> None:
+    def atomic_write(path: Path, data: bytes, *, check: bool = False) -> None:
         nonlocal paused
         if not companion_dirs.intersection(path.parts):
-            real_atomic_write(path, data)
+            real_atomic_write(path, data, check=check)
             return
         paused += 1
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

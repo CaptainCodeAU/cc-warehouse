@@ -1040,4 +1040,10 @@ def _build_head(
             return
         outcomes.append(ItemOutcome(head.short, "built", ""))
     except Exception as exc:  # report and continue past a bad item (R10)
+        from cc_warehouse import archive
+
+        if isinstance(exc, archive.ArchivedCopyDiffers):
+            # `ccw repair` checks a held folder on every run, in or out of its
+            # sample, and can put the transcript back from ~/.claude (#13012).
+            archive.record_hold(config.root, exc.directory, str(exc))
         outcomes.append(ItemOutcome(head.short, "error", describe_failure(exc)))
