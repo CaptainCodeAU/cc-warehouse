@@ -159,7 +159,7 @@ _ALERT_AFTER_S = 2 * 60 * 60
 _CONTINUITY_S = 60 * 60
 
 # A check holding the lock longer than this is hung, not slow: a normal one
-# is bounded by _DOCTOR_TIMEOUT plus the launchctl calls, under a minute. A
+# is bounded by _DOCTOR_TIMEOUT plus the launchctl calls, just over 2 minutes. A
 # pane that finds the lock held this long logs an UNANSWERED check (unknown,
 # never an alarm: sent back 2026-09-29) rather than quietly reusing the last
 # verdict as if a fresh check were under way.
@@ -180,7 +180,17 @@ _REPAIR_QUIET_S = 10 * 60
 # desktop is enough here.
 _UNKNOWN_NOTICE_S = 2 * 60 * 60
 
-# How long to let `ccw doctor` think before giving up on it. Doctor has to
+# A start whose check got no answer names the last good verdict's age once that
+# is over this. On 24 Dec 2026 no check answered for hours, and each start said
+# only that ITS check had failed, so nothing showed how long nobody had known.
+_GOOD_VERDICT_OLD_S = 3 * 60 * 60
+
+# How long to let `ccw doctor` think before giving up on it. 120 s since
+# 24 Dec 2026 (engage #12800): the check now runs in the background band, where
+# three runs took 9 to 16 s with the Mac at load 24 to 27, so this is about 8
+# times the slowest. The 45 s below was for a run at normal priority; doctor's
+# full parse of every uncaptured transcript had outgrown it (105 s, so no check
+# answered for hours), and that parse is gone. Doctor has to
 # walk ~/.claude/projects to count uncaptured sessions, so its cost tracks the
 # size of that tree, not the health of capture. Measured on the operator's
 # machine 2026-09-07: 2.75s warm against 27,277 files / 4.2 GB - but it went
@@ -188,10 +198,31 @@ _UNKNOWN_NOTICE_S = 2 * 60 * 60
 # wrote 486 archive folders and left the page cache cold, while capture itself
 # was perfectly healthy (a session had been archived 24ms earlier). 45s is
 # roughly 16x the warm figure. See the timeout handling in main(): going over
-# this budget starts the broken clock, it does not raise an alarm on its own.
+# this budget is an unknown, it does not raise an alarm on its own.
 # Since the hook became async (2026-09-29) this is the ONLY bound on a doctor
 # run, because Claude Code does not enforce `timeout` on an async hook.
-_DOCTOR_TIMEOUT = 45
+_DOCTOR_TIMEOUT = 120
+
+# How long a GOOD verdict stands before doctor is asked again (engage #12800,
+# 24 Dec 2026; Gavin: "less often"). Every start and every compaction ran one:
+# 354 runs that day by mid-afternoon; replayed at 30 minutes, about 30. So a
+# failure that leaves no error line behind is heard at most this much later.
+# Only a good verdict is ever reused (_reusable), and the age is measured from
+# the real run, so reuse never extends itself.
+_REUSE_OK_S = 30 * 60
+
+# How much of ccw-hook.log's end _capture_failed_since reads: far more than
+# _REUSE_OK_S of lines (about 200 bytes each, some hundreds a day).
+_LOG_TAIL_BYTES = 256 * 1024
+
+# ccw-hook.py's statuses that say nothing went wrong. Any other one, including
+# a status added later, counts as a failure and ends a verdict's reuse.
+_CAPTURE_FINE = frozenset({"dispatched", "started", "ok", "skipped"})
+
+# macOS setpriority(2), from <sys/resource.h>: put this process in the
+# background band. `os` names them only from Python 3.12.
+_PRIO_DARWIN_PROCESS = 4
+_PRIO_DARWIN_BG = 0x1000
 
 # Per `launchctl print` call in job_reports(), ONE call per job: the exit code
 # and the log path come from the same report (W-20261010-A12). Measured 2026-09-07: all three
@@ -794,13 +825,12 @@ def extract_root(doctor_output: str) -> Path | None:
     return Path(match.group(1)) if match else None
 
 
-def _warehouse_root(doctor_output: str | None) -> Path:
+def _warehouse_root(found: Path | None) -> Path:
     """Where `ccw` keeps its logs. Doctor's own answer first: it resolved the
     root with ccw's real config code, so this script does not port that code
     (ruling 2026-09-29; it used to read config.toml with tomllib, which
     silently skipped the file on a python3 older than 3.11). Only when doctor
     gave no answer: CCW_ROOT, then the documented default."""
-    found = extract_root(doctor_output) if doctor_output else None
     if found is not None:
         return found
     env = os.environ.get("CCW_ROOT")
@@ -927,6 +957,24 @@ def unknown_message(reason: str) -> str:
     )
 
 
+def last_good_line(state: dict[str, object], now: datetime) -> str | None:
+    """How long since doctor last said capture works, for a start that got no
+    answer, or None while that is recent. A state file from before `last_ok_at`
+    still holds it when its last verdict was good."""
+    at = _parse_ts(state.get("last_ok_at"))
+    if at is None and state.get("last_verdict") == "ok":
+        at = _parse_ts(state.get("last_verdict_at"))
+    if at is None:
+        return "cc-warehouse: no good capture check is on record on this machine."
+    age = (now - at).total_seconds()
+    if age <= _GOOD_VERDICT_OLD_S:
+        return None
+    return (
+        f"cc-warehouse: the last good capture check was {_duration(age)} ago; "
+        f"nobody has known since whether capture works. Run `ccw doctor` by hand."
+    )
+
+
 def _emit(lines: list[str]) -> None:
     """Hand the session its lines the one way an async hook can: a JSON
     `additionalContext`, which Claude Code delivers to the MODEL on its next
@@ -995,6 +1043,80 @@ def main() -> int:
             os.close(lock_fd)
 
 
+def _lowest_priority() -> None:
+    """Run in the doctor child just before it starts: nice 19, and on a Mac the
+    background band too, so the check gives way to whatever the operator is
+    doing. Best effort: a refused change must never stop the check."""
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        try:
+            os.setpriority(_PRIO_DARWIN_PROCESS, 0, _PRIO_DARWIN_BG)
+        except OSError:
+            pass
+
+
+def _capture_failed_since(at: datetime) -> bool:
+    """Did ccw-hook.py log a failure at or after `at`? A log that cannot be read
+    answers True: with no evidence, ask doctor."""
+    try:
+        with LOG.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - _LOG_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    since = at.replace(microsecond=0)  # the log's stamps are whole seconds
+    for line in tail.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("source", "ccw-hook") != "ccw-hook":
+            continue
+        moment = _parse_ts(record.get("ts"))
+        if moment is not None and moment >= since and record.get("status") not in _CAPTURE_FINE:
+            return True
+    return False
+
+
+def _reusable(state: dict[str, object], now: datetime) -> tuple[datetime, Path] | None:
+    """(when, warehouse root) of a good verdict that still stands, or None when
+    doctor must be asked. It stands only if ALL hold: the last verdict was ok;
+    it is under _REUSE_OK_S old; no check has started since (one that did and
+    left no verdict was killed or cut off, which is unknown, not good); the
+    capture hook has logged no failure since; and doctor named its root then,
+    because the refusal and sweep checks still run and need it."""
+    at = _parse_ts(state.get("last_verdict_at"))
+    begun = _parse_ts(state.get("check_started_at"))
+    root = state.get("root")
+    if state.get("last_verdict") != "ok" or state.get("broken_since") is not None:
+        return None
+    if at is None or begun is None or begun > at or not isinstance(root, str):
+        return None
+    if not 0 <= (now - at).total_seconds() < _REUSE_OK_S or _capture_failed_since(at):
+        return None
+    return at, Path(root)
+
+
+def _reuse_good(prev: dict[str, object], now: datetime, at: datetime, root: Path) -> int:
+    """A start answered by a good verdict that still stands. The scheduled jobs
+    and repair's refusals are checked as always: they cost milliseconds. The
+    verdict's own fields are left alone, so its age keeps counting."""
+    report("reused", f"good verdict from {_duration((now - at).total_seconds())} ago")
+    updates: dict[str, object] = {}
+    lines = _job_lines(prev, now, updates, root=root)
+    lines += _refusal_lines(prev, now, updates, root=root)
+    updates["last_lines"] = lines
+    _write_state(STATE_PATH, updates)
+    _emit(lines)
+    return 0
+
+
 def _raise(status_tier: int, message: str, notify: bool) -> None:
     report(("info", "warn", "alert")[status_tier], message, notify=notify)
 
@@ -1004,6 +1126,9 @@ def _check(executable: str, started: datetime, lock_fd: int | None) -> int:
     # A readable file whose start time is garbled has lost the clock too.
     if prev.get("broken_since") is not None and _parse_ts(prev.get("broken_since")) is None:
         lost = True
+    standing = None if lost else _reusable(prev, started)
+    if standing is not None:
+        return _reuse_good(prev, started, *standing)
     saved = _write_state(STATE_PATH, {"check_started_at": started.isoformat()})
 
     # A doctor that could not be ASKED and a doctor that answered FAIL are
@@ -1024,12 +1149,14 @@ def _check(executable: str, started: datetime, lock_fd: int | None) -> int:
             # The doctor child holds the lock too, so if this hook dies first
             # a still-running doctor keeps later panes from starting another.
             pass_fds=(lock_fd,) if lock_fd is not None else (),
+            preexec_fn=_lowest_priority if os.name == "posix" else None,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         unreachable = type(exc).__name__
         report("unknown", f"{executable} doctor did not answer: {type(exc).__name__}: {exc}")
 
     uncaptured = extract_uncaptured(result.stdout) if result is not None else None
+    root = extract_root(result.stdout) if result is not None else None
     now = _now()
     prev_count, prev_at = read_backlog_snapshot(STATE_PATH)
     rate = backlog_growth(prev_count, prev_at, uncaptured, now) if uncaptured is not None else None
@@ -1038,10 +1165,14 @@ def _check(executable: str, started: datetime, lock_fd: int | None) -> int:
 
     if unreachable is not None:
         lines.append(unknown_message(unreachable))
+        stale = last_good_line(prev, now)
+        if stale is not None:
+            lines.append(stale)
     elif result is not None and result.returncode == 0:
         updates.update(
             {"broken_since": None, "last_fail_at": None, "alerted_tier": 0,
-             "last_verdict": "ok", "last_verdict_at": now.isoformat()}
+             "last_verdict": "ok", "last_verdict_at": now.isoformat(),
+             "last_ok_at": now.isoformat(), "root": str(root) if root is not None else None}
         )
         report("ok", f"uncaptured={uncaptured}")
     else:
@@ -1074,8 +1205,8 @@ def _check(executable: str, started: datetime, lock_fd: int | None) -> int:
         lines.append(message)
 
     lines += _unknown_notice(prev, now, unreachable is not None, updates)
-    lines += _job_lines(prev, now, updates, result.stdout if result is not None else None)
-    lines += _refusal_lines(prev, now, updates, result.stdout if result is not None else None)
+    lines += _job_lines(prev, now, updates, root=root)
+    lines += _refusal_lines(prev, now, updates, root=root)
     updates["last_lines"] = lines
     _write_state(STATE_PATH, updates, drop=("consecutive_broken",))
     write_backlog_snapshot(STATE_PATH, uncaptured, now.isoformat())
@@ -1087,7 +1218,7 @@ def _job_lines(
     prev: dict[str, object],
     now: datetime,
     updates: dict[str, object],
-    doctor_output: str | None = None,
+    root: Path | None = None,
 ) -> list[str]:
     """Each failing watched job on its own clock, from when this hook first
     saw it failing, with its own one-alert-per-tier dedup. A job seen exiting
@@ -1097,7 +1228,7 @@ def _job_lines(
     except Exception:  # noqa: BLE001 - must never fail session start
         reports = {}
     codes = {label: code for label, (code, _log, _running) in reports.items()}
-    capture_log = _warehouse_root(doctor_output) / "logs" / "capture.jsonl"
+    capture_log = _warehouse_root(root) / "logs" / "capture.jsonl"
     sweep_running = any(
         running for label, (_c, _l, running) in reports.items() if label.endswith("ccw-sweep")
     )
@@ -1158,13 +1289,13 @@ def _unknown_notice(
 
 
 def _refusal_lines(
-    prev: dict[str, object], now: datetime, updates: dict[str, object], doctor_output: str | None
+    prev: dict[str, object], now: datetime, updates: dict[str, object], root: Path | None = None
 ) -> list[str]:
     """Open refusals from `ccw repair`'s latest summary, on the same clock
     from `oldest_refusal_at`, with their own dedup. A summary with 0 clears;
     no summary says nothing; a reminder within _REPAIR_QUIET_S of repair's
     own run waits for the next check (repair alerted on that run itself)."""
-    summary = latest_repair_summary(_warehouse_root(doctor_output) / "logs" / "capture.jsonl")
+    summary = latest_repair_summary(_warehouse_root(root) / "logs" / "capture.jsonl")
     if summary is None:
         return []
     count = summary.get("open_refusals")

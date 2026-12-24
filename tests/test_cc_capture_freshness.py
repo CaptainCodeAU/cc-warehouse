@@ -553,13 +553,14 @@ def test_the_doctor_budget_fits_a_cold_walk(
     """Measured on the operator's machine 2026-09-07: `ccw doctor` is 2.75s
     warm, but has to walk 27,277 files / 4.2 GB under ~/.claude/projects, and
     lost that race twice inside the old 15s budget minutes after ccw-sweep
-    wrote 486 archive folders. 45s is roughly 16x the warm figure."""
+    wrote 486 archive folders. 45s is roughly 16x the warm figure.
+    120s since 24 Dec 2026: it now runs in the background band, 9 to 16s."""
     freshness = _freshness()
     healthy = subprocess.CompletedProcess(
         ["/fake/bin/ccw", "doctor"], 0, "Uncaptured: 36 session(s)\n", ""
     )
     _, _, budgets, _ = _drive_main(freshness, tmp_path, monkeypatch, healthy)
-    assert budgets["doctor"] >= 45
+    assert budgets["doctor"] >= 120
     assert budgets["launchctl"] == freshness._JOB_TIMEOUT
 
 

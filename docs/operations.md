@@ -303,7 +303,16 @@ repair's own run waits one check, because repair alerts on a new refusal itself)
 plain stdout and delivers its JSON `additionalContext` to the MODEL on the next turn, never to
 the screen, and enforces no timeout (code.claude.com/docs/en/hooks, checked against the
 installed 2.1.284 binary). So the desktop and voice channels are the only ones that reach a
-human, and the script bounds itself (`_DOCTOR_TIMEOUT`, 45 s). A kernel `flock` on
+human, and the script bounds itself (`_DOCTOR_TIMEOUT`, 120 s; 45 s until 24 Dec 2026).
+**Since 24 Dec 2026 (engage #12800; Gavin: low priority, and less often) the check is light.**
+Doctor runs at nice 19 and, on a Mac, in the background band. A GOOD verdict stands for 30
+minutes (`_REUSE_OK_S`): a start inside it logs `reused` with the verdict's age and asks
+doctor nothing, while the scheduled jobs and repair's refusals are still checked. Only a good
+verdict is reused; a failure, a timeout or a killed check is asked again at the next start,
+and so is a good one once `ccw-hook.log` holds a capture failure newer than it. What that
+gives up: a fault that leaves no error line (the share unmounted, a hook that stopped firing)
+is heard up to 30 minutes later. A start whose check got no answer also says how old the last
+good verdict is, once that is over 3 hours. Pinned by `tests/test_cc_capture_freshness_light.py`. A kernel `flock` on
 `~/.claude/logs/ccw-freshness.lock`, which the doctor child inherits, means panes starting
 together run ONE doctor; the others log `reused` and hand on the last lines. A lock held more
 than 5 minutes is a hung check: those panes log `unknown` and never alert. Only the lock holder

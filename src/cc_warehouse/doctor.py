@@ -28,7 +28,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 
 import cc_warehouse
 from cc_warehouse import (
@@ -410,12 +410,67 @@ def _last_capture(root: Path) -> str | None:
     return row[0] if row and row[0] else None
 
 
+# How much of a transcript's end `_last_activity` reads first, and the longest
+# first line it reads to learn the file's shape. Beyond either it reads more, or
+# parses the whole file: never a different answer, only a slower one.
+_TAIL_BYTES = 64 * 1024
+_HEAD_BYTES = 4 * 1024 * 1024
+
+
 def _last_activity(path: Path) -> str | None:
-    """The payload's own final timestamp (R12), never a file mtime."""
+    """The payload's own final timestamp (R12), never a file mtime.
+
+    `parser.parse_session(...).last_ts`, read from the END of the file (engage
+    #12800, 24 Dec 2026). Parsing 140 uncaptured transcripts (1,077 MB) in full,
+    twice per run, for this one value was 97% of doctor's cost: 70 s of
+    processor time, so the start hook's check never got an answer. The parser
+    stays the definition: a file that is not plainly one entry per line goes to
+    it whole, and tests/test_doctor_light.py compares the two."""
     try:
+        with path.open("rb") as handle:
+            if _is_plain_jsonl(handle.readline(_HEAD_BYTES)):
+                return _last_stamp(handle)
         return parser.parse_session(path.read_bytes()).last_ts
     except (OSError, ValueError):
         return None
+
+
+def _is_plain_jsonl(head: bytes) -> bool:
+    """Is this first line a whole JSON object of its own, and not a `loglines`
+    document? Then the parser reads the file line by line, and so may we."""
+    try:
+        first: object = json.loads(head.decode("utf-8-sig", errors="replace"))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(first, dict) and "loglines" not in first
+
+
+def _last_stamp(handle: BinaryIO) -> str | None:
+    """The last entry's non-empty `timestamp`, reading backwards from the end in
+    a window that grows until it finds one or holds the whole file."""
+    size = handle.seek(0, os.SEEK_END)
+    window = _TAIL_BYTES
+    while True:
+        start = max(0, size - window)
+        handle.seek(start)
+        tail = handle.read(size - start)
+        if start:
+            # The first line in the window is cut: leave it for a wider one.
+            tail = tail.partition(b"\n")[2]
+        for raw in reversed(tail.split(b"\n")):
+            # `splitlines`, because the parser's lines are its lines.
+            for line in reversed(raw.decode("utf-8", errors="replace").splitlines()):
+                try:
+                    entry: object = json.loads(line.strip().removeprefix("\ufeff"))
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(entry, dict):
+                    stamp = cast("dict[str, object]", entry).get("timestamp")
+                    if isinstance(stamp, str) and stamp:
+                        return stamp
+        if not start:
+            return None
+        window *= 8
 
 
 def _json_object(line: str) -> dict[str, object] | None:
@@ -795,7 +850,9 @@ def _companions_stalled(config: Config) -> tuple[bool, str]:
     return True, f"{done_count} companions pass(es) completed in the last 7 days"
 
 
-def _dispatch_gap(config: Config, walk_root: Path, home: Path) -> tuple[bool, str]:
+def _dispatch_gap(
+    config: Config, walk_root: Path, home: Path, sessions: Sequence[Path] | None = None
+) -> tuple[bool, str]:
     """Sessions Claude Code's own SessionEnd event never told our hook about at
     all (ticket 41 Finding 4 / ticket 42 #6).
 
@@ -859,7 +916,8 @@ def _dispatch_gap(config: Config, walk_root: Path, home: Path) -> tuple[bool, st
     # Ticket 44b: the archived set is the catalog's, not a tree walk.
     archived = _catalog_index(config, 0).archived
 
-    sessions, _subagents = sweep.source_transcripts(walk_root)
+    if sessions is None:
+        sessions = sweep.source_transcripts(walk_root)[0]
     grace_cutoff = now - timedelta(seconds=_DISPATCH_GRACE_SECONDS)
     gaps: list[tuple[str, datetime]] = []
     for path in sessions:
@@ -1533,7 +1591,9 @@ def _desync_full(config: Config) -> tuple[int, int, int, str | None, bool]:
     return len(folders), problem_count, pending_count, first, render_only
 
 
-def _overdue(config: Config, walk_root: Path) -> tuple[int, str | None]:
+def _overdue(
+    config: Config, walk_root: Path, sessions: Sequence[Path] | None = None
+) -> tuple[int, str | None]:
     """Uncaptured sessions that the rest of the corpus has moved on without.
 
     RELATIVE TO THE CORPUS, not to the wall clock, and that is a deliberate
@@ -1562,36 +1622,51 @@ def _overdue(config: Config, walk_root: Path) -> tuple[int, str | None]:
     # made January fixtures look overdue on an August machine. Archive folder
     # names carry the session's own start time in the pinned zone, so the newest
     # of them is a payload-derived anchor that costs a directory listing (R12).
-    sessions, _subagents = sweep.source_transcripts(walk_root)
+    if sessions is None:
+        sessions = sweep.source_transcripts(walk_root)[0]
     stamps: dict[Path, datetime] = {}
-    hashes: dict[Path, str] = {}
     for path in sessions:
         if path.name.removesuffix(".jsonl") in archived:
             continue
-        try:
-            data = path.read_bytes()
-        except OSError:
-            continue
-        moment = _moment(parser.parse_session(data).last_ts)
+        moment = _moment(_last_activity(path))
         if moment is not None:
             stamps[path] = moment
-            hashes[path] = store.sha256_hex(data)
     # THE NAME IS A SHORTCUT, THE HASH IS THE IDENTITY (R1, F4). A file whose
     # stem is not a cataloged uuid can still be captured: a `claude -p`
     # stream-json output saved as `armC.jsonl` carries no `sessionId`, is
     # cataloged by its hash with `session_uuid` NULL, and was read here as
     # overdue forever (W-20261001-A56: the one blocking FAIL behind that day's
-    # freshness alert). Only the files the name test left are hashed, and they
-    # were already read for their last timestamp.
-    cataloged = _cataloged_hashes(config, set(hashes.values()))
-    stamps = {path: last for path, last in stamps.items() if hashes[path] not in cataloged}
-    if not stamps:
+    # freshness alert).
+    #
+    # ONLY A HASH THAT CAN CHANGE THE ANSWER IS TAKEN (engage #12800): the
+    # newest files, until one is not cataloged or none can move the anchor, and
+    # the files the anchor then calls overdue.
+    anchor = newest_archived
+    for path, last in sorted(stamps.items(), key=lambda item: item[1], reverse=True):
+        if anchor is not None and last <= anchor:
+            break
+        if _uncataloged(config, [path]):
+            anchor = last
+            break
+    if anchor is None:
         return 0, None
-    anchor = max([*stamps.values(), *filter(None, (newest_archived,))])
     cutoff = anchor - timedelta(seconds=_OVERDUE_SECONDS)
-    overdue = [path for path, last in stamps.items() if last < cutoff]
+    overdue = _uncataloged(config, [path for path, last in stamps.items() if last < cutoff])
     oldest = min((stamps[p] for p in overdue), default=None)
     return len(overdue), (oldest.isoformat() if oldest else None)
+
+
+def _uncataloged(config: Config, paths: Sequence[Path]) -> list[Path]:
+    """The `paths` whose content the catalog does not hold. A file that cannot
+    be read is left out: there is nothing to judge."""
+    hashes: dict[Path, str] = {}
+    for path in paths:
+        try:
+            hashes[path] = store.sha256_file(path)
+        except OSError:
+            continue
+    cataloged = _cataloged_hashes(config, set(hashes.values()))
+    return [path for path, digest in hashes.items() if digest not in cataloged]
 
 
 def _unreadable(config: Config) -> tuple[int, int, int, str | None]:
@@ -1947,7 +2022,9 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
     gap = status.uncaptured_gap(config, walk_root, subagents=False)
     checks.append(Check("uncaptured", True, status.gap_line(gap), blocking=False))
 
-    count, oldest = _overdue(config, walk_root)
+    # One walk for both checks that read it (engage #12800).
+    sessions = sweep.source_transcripts(walk_root)[0]
+    count, oldest = _overdue(config, walk_root, sessions)
     checks.append(
         Check(
             "overdue",
@@ -1981,7 +2058,7 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
     # hook is a different, faster question than `overdue` just above (ticket
     # 41 Finding 4), worth knowing at SessionStart speed, and not itself a
     # broken capture -- sweep does not depend on the hook ever having fired.
-    dispatch_ok, dispatch_detail = _dispatch_gap(config, walk_root, where)
+    dispatch_ok, dispatch_detail = _dispatch_gap(config, walk_root, where, sessions)
     checks.append(Check("dispatch", dispatch_ok, dispatch_detail, blocking=False))
 
     # W-20260929-A105: a warning while the next sweep is still expected to
