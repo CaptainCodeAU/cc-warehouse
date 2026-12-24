@@ -3015,3 +3015,20 @@ Only for the configured archive, and any doubt is the full check. It is for a ru
 follows: verify still hashes every file, so nothing goes unhashed that week. By hand,
 `ccw archive --to` without the flag is still the full check.
 Tests: `tests/test_archive_settled_once.py`.
+
+### 2026-12-25 - an undated payload never outranks a dated one
+
+**What happened.** The server's first full verify found 2 folders whose `prompts.jsonl` was
+missing from their manifest. Claude Code now writes `sessionId` on a workflow journal's
+`result` lines, so a journal is captured as a version of its session. It has no timestamp,
+head selection fell back to its capture time, and that is later than the session's last
+entry: the journal became the head, and the real session left the nightly build and search.
+12 sessions on this archive. Nothing was lost: every transcript stayed archived.
+
+**The rule.** In `build.head_rank_cte` and `catalog.latest_version` (R9), a row with no
+`last_ts` sorts after every row that has one. Capture time orders undated rows only. This
+is what R12 already asked: recency is the payload's own time. The 2026-12-17 rule (stored
+rows first) still comes before it.
+
+**Not solved here:** a journal is still captured as a session of its own, in a `wf_` project.
+Tests: `tests/test_stored_head.py`.

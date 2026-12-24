@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A file with no dates of its own, such as a workflow journal that carries a session's id, no longer counts as that session's newest version. Such a session had dropped out of nightly page updates and search.
+
 `ccw archive --to DIR` settles each session folder once per run. With the vault off, every old version of a session made it read the whole session from the folder again, twice (7,023 versions on one real archive). New flag `--marked`: re-hash sub-agents and side files only in folders changed since the last recorded check, for a run that `--verify` follows.
 
 `ccw sweep` no longer reads every archived sub-agent back over the network each night. It keeps a local note of the ones already filed (`subagents-filed.json`, in the warehouse folder) and reads each copy in full once a week instead, a share of them each night. A missing, shorter or changed copy is still met the same night.

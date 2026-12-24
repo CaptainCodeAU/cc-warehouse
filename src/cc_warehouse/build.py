@@ -380,6 +380,11 @@ def write_projection(
 #  Without this, a transcript trimmed in place (same last_ts, fewer bytes) became a head
 #  no reader could serve: 4,551 sessions in one night. With the vault on, every row's
 #  bytes are stored and the order is plain recency, as before.
+#
+#  A ROW WITH NO DATE OF ITS OWN COMES AFTER EVERY DATED ONE (#11540's first server
+#  check, 25 Dec 2026). Its capture time is the warehouse's clock, not the payload's
+#  (R12), so a workflow journal carrying a session's id outranked the session itself
+#  whenever it was captured later: 12 real sessions left the nightly build that way.
 def head_rank_cte(config: Config, *, one_session: bool = False) -> str:
     """The `ranked` CTE every head query starts from; rn = 1 is the head (R9).
 
@@ -405,7 +410,8 @@ ranked AS (
     SELECT *,
            ROW_NUMBER() OVER (
                PARTITION BY chain
-               ORDER BY {"displaced, " if stored_only else ""}COALESCE(last_ts, captured_at) DESC,
+               ORDER BY {"displaced, " if stored_only else ""}last_ts IS NULL,
+                        COALESCE(last_ts, captured_at) DESC,
                         captured_at DESC, row_id DESC
            ) AS rn
     FROM versions

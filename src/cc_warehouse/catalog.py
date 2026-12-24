@@ -178,8 +178,8 @@ def latest_version(conn: sqlite3.Connection, session_uuid: str | None) -> str | 
     (#11437), which this deliberately does not.
 
     Recency is the payload-internal last_ts, not warehouse capture order (R12):
-    a NULL last_ts falls back to captured_at, ties break on captured_at then
-    rowid.
+    a row with no last_ts comes after every row that has one, and such rows are
+    ordered by captured_at; ties break on captured_at then rowid.
 
     WHAT THIS DOES NOT GUARANTEE, and the previous docstring claimed it did.
     It said "a late-imported old export therefore never displaces the newer
@@ -204,7 +204,8 @@ def latest_version(conn: sqlite3.Connection, session_uuid: str | None) -> str | 
         return None
     row = conn.execute(
         "SELECT hash FROM session WHERE session_uuid = ?"
-        " ORDER BY COALESCE(last_ts, captured_at) DESC, captured_at DESC, rowid DESC"
+        " ORDER BY last_ts IS NULL, COALESCE(last_ts, captured_at) DESC,"
+        " captured_at DESC, rowid DESC"
         " LIMIT 1",
         (session_uuid,),
     ).fetchone()

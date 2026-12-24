@@ -280,3 +280,38 @@ def test_search_falls_back_to_the_stored_copys_key(
         assert keys.key("0" * 64, UUID) == full
     finally:
         keys.close()
+
+
+JOURNAL = (
+    json.dumps({"type": "launched", "inputSha256": "aa"})
+    + "\n"
+    + json.dumps({"type": "result", "agentId": "a1", "sessionId": UUID, "text": "ok"})
+    + "\n"
+).encode()
+
+
+@pytest.mark.parametrize("keep_objects", [True, False])
+@pytest.mark.parametrize("journal_first", [True, False])
+def test_an_undated_payload_never_outranks_the_real_session(
+    ccw_env: dict[str, str], tmp_path: Path, keep_objects: bool, journal_first: bool
+) -> None:
+    """A workflow journal carries the session's id and no timestamp. Its capture
+    time is later than the session's last entry, and that made it the head."""
+    config = _configure(ccw_env, tmp_path, keep_objects=keep_objects)
+    steps = [(FULL, CWD), (JOURNAL, "/home/alice/projects/wf_1")]
+    for data, cwd in reversed(steps) if journal_first else steps:
+        _capture(ccw_env, config, data, cwd)
+    assert _head(config) == _sha(FULL)
+    conn = catalog.open_catalog(config.root)
+    try:
+        assert catalog.latest_version(conn, UUID) == _sha(FULL)
+    finally:
+        conn.close()
+
+
+def test_a_session_with_only_undated_payloads_still_has_a_head(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    config = _configure(ccw_env, tmp_path, keep_objects=False)
+    _capture(ccw_env, config, JOURNAL)
+    assert _head(config) == _sha(JOURNAL)
