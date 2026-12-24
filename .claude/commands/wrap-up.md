@@ -199,7 +199,9 @@ fix the cause before anything else here. **Quote each shard's own final line** (
 and their sum, never "tests pass". **Green means all 4 shards passed**: a total from fewer than
 4 is never quoted as green. A shard tr-run refused (the Mac's memory "not now", exit 78 or 79)
 did not run: retry that shard alone (`tr-run --wait-hold` for a hold, never `--past-hold`) and
-add its line once it has run. Plain `uv run pytest -q` still runs the whole suite in one
+add its line once it has run. While building, run only the test files of the area the change
+reaches, each named with why; the 4 shards run at each landing (#11768: an automatic picker was
+measured and dropped, it still ran a median 66% of the suite's seconds). Plain `uv run pytest -q` still runs the whole suite in one
 process (CI does that). `tests/test_packaging.py` runs inside that suite and is the one that most often
 catches something real: it builds an actual sdist and fails on a file git doesn't track, a real
 home directory, or a secret shape.
