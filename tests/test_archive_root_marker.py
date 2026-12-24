@@ -19,9 +19,11 @@ showing the archive tree did not change, never by exit code alone: exit
 non-zero plus a message is not evidence that nothing was written.
 """
 
+import errno
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -683,6 +685,31 @@ def test_doctor_archive_root_line_fails_on_a_zone_mismatch(tmp_path: Path) -> No
     )
     assert not line.ok
     assert OTHER_ZONE in line.detail
+
+
+def test_doctor_archive_root_line_fails_when_the_marker_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network share can list the marker and still refuse to read it (EINVAL,
+    18 Dec 2026). Present is not proven: the line FAILs and names the error."""
+    target = tmp_path / "archive"
+    good_marker(target)
+    real = Path.read_text
+
+    def refuse(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == MARKER:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    report = doctor.diagnose(config_for(tmp_path, target), home=tmp_path / "home")
+    line = check(report, "archive root")
+    assert (target / MARKER).exists()
+    assert not line.ok
+    assert line.blocking
+    assert "unreadable marker" in line.detail
+    assert "Invalid argument" in line.detail
+    assert not report.ok
 
 
 def test_doctor_archive_root_line_is_ok_with_no_archive_configured(tmp_path: Path) -> None:
