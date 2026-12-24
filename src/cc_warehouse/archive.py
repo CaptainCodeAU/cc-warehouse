@@ -2223,6 +2223,7 @@ def migrate(
     *,
     progress: int = 0,
     rebuild: bool = False,
+    recheck_only: frozenset[str] | None = None,
 ) -> MigrationReport:
     """Build the archive tree from `objects/`, beside the existing warehouse.
 
@@ -2236,6 +2237,10 @@ def migrate(
     its stored payload is even read. `rebuild=True` is the escape hatch,
     mirroring `ccw build --rebuild` - it forces every session through the full
     read-parse-render path regardless of what is already on disk.
+
+    `recheck_only` is `dirty_folders`' answer (#11481): a folder outside it is
+    checked without re-hashing its sub-agents and side files. None, the default,
+    is the full check of every folder.
     """
     report = MigrationReport()
     # R14. This was the ONLY write surface in the codebase taking no lock, while
@@ -2248,7 +2253,8 @@ def migrate(
         return report
     try:
         return _migrate_locked(
-            warehouse_root, archive_root, options, timezone, report, progress, rebuild=rebuild
+            warehouse_root, archive_root, options, timezone, report, progress,
+            rebuild=rebuild, recheck_only=recheck_only,
         )
     finally:
         store.release_lock(warehouse_root, ARCHIVE_LOCK)
@@ -2263,6 +2269,7 @@ def _migrate_locked(
     progress: int,
     *,
     rebuild: bool = False,
+    recheck_only: frozenset[str] | None = None,
 ) -> MigrationReport:
     """The migration body, with the lock already held."""
     conn = catalog.open_catalog(warehouse_root)
@@ -2271,7 +2278,23 @@ def _migrate_locked(
     finally:
         conn.close()
 
-    for index, (hash_, label, stem, first_ts, session_uuid) in enumerate(rows, start=1):
+    # ONE FOLDER, SETTLED ONCE (#11481). Every version of a session is a row, and
+    # all of them name one folder. With the vault retired an old version's bytes
+    # are gone, so its row could only re-check the folder from the folder's own
+    # JSONL: 7,023 such rows on 25 Dec 2026, each reading a whole session twice.
+    # They wait until every other row has run, then count as unchanged if their
+    # folder was settled by then.
+    settled: set[Path] = set()
+    waiting: list[tuple[str, str, str, str | None, str | None]] = []
+    total = len(rows)
+
+    def in_order() -> "Iterator[tuple[str, str, str, str | None, str | None]]":
+        yield from rows
+        yield from waiting
+
+    for index, row in enumerate(in_order(), start=1):
+        hash_, label, stem, first_ts, session_uuid = row
+        waited = index > total
         # Named unconditionally (cheap: a path join, no I/O) so the vault-gone
         # fallback below can find this session's own JSONL even when
         # `rebuild=True` skips the `folder_is_current` fast path.
@@ -2294,11 +2317,19 @@ def _migrate_locked(
             # there, folder_is_current returns False, and this falls through
             # to the exact path below. Safe by construction: this can only
             # ever cause an unnecessary rebuild, never a wrongful skip.
-            if folder_is_current(directory, hash_, options):
+            deep = (
+                recheck_only is None
+                or directory.relative_to(archive_root).as_posix() in recheck_only
+            )
+            if not waited and folder_is_current(directory, hash_, options, deep=deep):
+                settled.add(directory)
                 report.skipped_current += 1
                 if progress and index % progress == 0:
                     print(f"  {index}/{len(rows)} {report.summary()}", flush=True)
                 continue
+        if waited and directory in settled:
+            report.skipped_current += 1
+            continue
         try:
             # store.object_path appends `objects/` itself; passing it again was
             # the first defect here, and R10 is why it surfaced as two named
@@ -2312,6 +2343,9 @@ def _migrate_locked(
             # (never archived) genuinely has nothing left here to recover.
             existing_jsonl = directory / f"{stem}{_JSONL_SUFFIX}"
             if existing_jsonl.exists():
+                if not waited:
+                    waiting.append(row)
+                    continue
                 data = existing_jsonl.read_bytes()
             elif session_uuid is None:
                 # A catalog row with no session_uuid at all cannot be a real
@@ -2354,6 +2388,7 @@ def _migrate_locked(
         except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
             report.failed.append((hash_, f"{type(exc).__name__}: {exc}"))
             continue
+        settled.add(directory)
         if result.skipped_current:
             report.skipped_current += 1
         else:

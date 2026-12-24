@@ -449,6 +449,11 @@ build started. What to expect:
 - The markers are small and are never removed. Nothing reads one older than the last
   check minus a day.
 - `ccw build` and `ccw archive --to ... --verify` by hand still check and hash everything.
+- `ccw archive --to ... --marked` (since 2026-12-25, #11481) uses the same markers: it re-hashes
+  side files only in marked folders. Use it only where `--verify` runs straight after.
+- A sweep keeps `subagents-filed.json` in the warehouse folder (#8759): the sub-agents already
+  filed. Each archived copy is still read in full once in 7 days. Deleting the file is safe; the
+  next sweep reads every copy once.
 
 ## Searching every machine's archive: `ccw search` (2026-12-10, #8549, closed 10 Dec 2026)
 

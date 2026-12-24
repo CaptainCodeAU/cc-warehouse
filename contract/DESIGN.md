@@ -2996,3 +2996,22 @@ copy shorter than was filed, an ordering and never identity (R1): equality is th
 **The limit, named.** Damage that keeps a copy's size is found within 7 days, not the next
 night. With `render_subagent_projections` on, the note is not used.
 Tests: `tests/test_filed_subagents.py`.
+
+### 2026-12-25 - the weekly rebuild settles each folder once
+
+Record: cc-warehouse #11481. The principal, 25 Dec 2026, on the whole work list: "go ahead!".
+
+**What happened.** The Sunday rebuild took 7 h 21 min on 20 Dec. `archive.migrate` works
+through every catalog row, and with the vault retired an old version's bytes are gone, so
+its row re-checked the folder from the folder's own JSONL: 7,023 rows, each reading a whole
+session twice and hashing every side file. Then the chained verify hashed it all again.
+
+**The rule.** A row whose own bytes are gone waits until every other row has run. If its
+folder is settled by then (current, or written this run) it counts as unchanged; if not, it
+renders the folder from its JSONL as before. No row is dropped from the count (R10).
+
+**`--marked`.** The rebuild may take `dirty_folders`' answer, as the post-sweep build does.
+Only for the configured archive, and any doubt is the full check. It is for a run `--verify`
+follows: verify still hashes every file, so nothing goes unhashed that week. By hand,
+`ccw archive --to` without the flag is still the full check.
+Tests: `tests/test_archive_settled_once.py`.

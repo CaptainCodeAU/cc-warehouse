@@ -2728,6 +2728,10 @@ def _run_archive(args: Sequence[str]) -> int:
     `--rebuild` regenerates every file regardless, mirroring `ccw build
     --rebuild`.
 
+    `--marked` re-hashes sub-agents and side files only where a writer marked the
+    folder since the last recorded check (#11481). It is for a run that `--verify`
+    follows, because verify hashes every one of them.
+
     `--verify` writes nothing at all. That claim is not left to inspection: an
     oracle test snapshots the tree and compares it afterwards, since exit 0 plus
     output is NOT evidence that nothing happened (learned 2026-08-01, when
@@ -2782,10 +2786,14 @@ def _run_archive(args: Sequence[str]) -> int:
     started = time.monotonic()
     _log_job_started(config, "archive")
     with _crash_logged(config, "archive", started):
-        return _archive_body(config, target, zone, "--rebuild" in args, started)
+        return _archive_body(
+            config, target, zone, "--rebuild" in args, started, marked="--marked" in args
+        )
 
 
-def _archive_body(config: Config, target: Path, zone: str, rebuild: bool, started: float) -> int:
+def _archive_body(
+    config: Config, target: Path, zone: str, rebuild: bool, started: float, *, marked: bool
+) -> int:
     """`ccw archive`'s build run after its start line (see `_run_archive`)."""
     try:
         archive.require_root(target, zone, warehouse_root=config.root)
@@ -2793,8 +2801,16 @@ def _archive_body(config: Config, target: Path, zone: str, rebuild: bool, starte
         print(f"Error: {exc}", file=sys.stderr)
         _end_refused(config, "archive", str(exc), started)
         return 1
+    # The marks and the recorded check are this warehouse's own archive's, so any
+    # other target gets the full check, and so does any doubt (`dirty_folders`).
+    recheck = (
+        archive.dirty_folders(config.root, target)
+        if marked and config.archive_root is not None and target == config.archive_root
+        else None
+    )
     report = archive.migrate(
-        config.root, target, build.render_options(config), zone, rebuild=rebuild
+        config.root, target, build.render_options(config), zone,
+        rebuild=rebuild, recheck_only=recheck,
     )
     if report.lock_held:
         # R14/R10: a refusal is named and exits non-zero, never counted as a
@@ -3535,6 +3551,7 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         (
             ("--to DIR", "build the archive tree at DIR (required; never the warehouse)"),
             ("--verify", "check an existing tree instead of building; writes nothing"),
+            ("--marked", "re-hash side files only in folders changed since the last check"),
             ("--zone NAME", "IANA zone for folder names (default: [archive_timezone])"),
             ("--rebuild", "regenerate every folder, not just changed ones"),
             ("--init", "mark DIR as the archive root for the zone, then stop"),
