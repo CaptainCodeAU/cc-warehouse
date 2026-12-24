@@ -29,7 +29,7 @@ from typing import cast
 
 from cc_warehouse import archive, external, store
 from cc_warehouse.render import RenderOptions
-from conftest import DEFAULT_UUID, SRC_ROOT, basic_session
+from conftest import DEFAULT_UUID, SRC_ROOT, basic_session, block_version, version_name
 
 ZONE = "Australia/Melbourne"
 OPTS = RenderOptions()
@@ -135,16 +135,19 @@ def test_a_second_copy_of_the_same_bytes_writes_nothing(tmp_path: Path) -> None:
     assert (again.written, again.unchanged) == (0, 2)
 
 
-def test_a_changed_snapshot_under_the_same_name_is_refused(tmp_path: Path) -> None:
+def test_a_changed_snapshot_under_the_same_name_is_kept_beside_the_first(tmp_path: Path) -> None:
     """R5, and it is not hypothetical: ticket 38's acceptance run hit exactly this
     on live data within twenty minutes. A snapshot is source-class data with no
-    larger-is-better ordering, so the archived copy wins and the refusal is named."""
+    larger-is-better ordering, so the first copy stays and the later one is kept
+    beside it (Gavin's ruling, 25 Dec 2026)."""
     folder = parent_folder(tmp_path)
     src = source_history(tmp_path)
     archive.copy_companion_dir(folder, "file-history", src)
-    (src / SNAP).write_bytes(b"different content entirely")
+    later = b"different content entirely"
+    (src / SNAP).write_bytes(later)
     result = archive.copy_companion_dir(folder, "file-history", src)
-    assert result.refused == (SNAP,)
+    assert (result.written, result.refused) == (1, ())
+    assert (folder / "file-history" / version_name(SNAP, later)).read_bytes() == later
     assert (folder / "file-history" / SNAP).read_bytes() == SNAP_BYTES
 
 
@@ -170,13 +173,14 @@ def test_a_changed_starter_file_is_kept_as_a_version_and_never_refused(tmp_path:
     assert (again.written, again.refused) == (0, ())
 
 
-def test_only_the_top_level_starter_of_file_history_is_versioned(tmp_path: Path) -> None:
+def test_a_version_name_that_holds_other_bytes_is_refused(tmp_path: Path) -> None:
     folder = parent_folder(tmp_path)
     src = tmp_path / "tool-results"
     src.mkdir()
     (src / "starter.json").write_bytes(b"1")
     archive.copy_companion_dir(folder, "tool-results", src)
     (src / "starter.json").write_bytes(b"2")
+    block_version(folder / "tool-results" / "starter.json", b"2")
     result = archive.copy_companion_dir(folder, "tool-results", src)
     assert result.refused == ("starter.json",)
 
@@ -201,6 +205,11 @@ def test_a_todo_file_is_copied_by_name_into_the_todos_directory(tmp_path: Path) 
     src.write_bytes(b"[]")
     archive.write_companion_file(folder, "todos", Path(src.name), src.read_bytes())
     assert (folder / "todos" / src.name).read_bytes() == b"[]"
+    changed = b'[{"content": "x"}]'
+    assert archive.write_companion_file(folder, "todos", Path(src.name), changed) == "wrote"
+    assert (folder / "todos" / src.name).read_bytes() == b"[]"
+    assert (folder / "todos" / version_name(src.name, changed)).read_bytes() == changed
+    assert archive.write_companion_file(folder, "todos", Path(src.name), changed) == "unchanged"
 
 
 def test_writing_a_session_folder_alone_creates_no_companion_directory(

@@ -30,7 +30,7 @@ from typing import cast
 
 from cc_warehouse import archive, store
 from cc_warehouse.render import RenderOptions
-from conftest import DEFAULT_UUID, basic_session
+from conftest import DEFAULT_UUID, basic_session, version_name
 
 ZONE = "Australia/Melbourne"
 OPTS = RenderOptions()
@@ -195,15 +195,17 @@ def test_a_second_write_of_the_same_bytes_reports_unchanged(tmp_path: Path) -> N
     assert outcome == "unchanged"
 
 
-def test_a_changed_paste_under_the_same_name_is_refused(tmp_path: Path) -> None:
+def test_a_changed_paste_under_the_same_name_is_kept_beside_the_first(tmp_path: Path) -> None:
     """R5: pastes are source-class data with no larger-is-better ordering, so
-    the archived copy wins and the refusal is named, never silently overwritten."""
+    the first copy stays and the later one is kept beside it, never over it."""
     folder = parent_folder(tmp_path)
     archive.write_companion_file(folder, archive.PASTES_DIR, Path("abc123.txt"), b"original")
     outcome = archive.write_companion_file(
         folder, archive.PASTES_DIR, Path("abc123.txt"), b"different content entirely"
     )
-    assert outcome == "refused"
+    assert outcome == "wrote"
+    version = version_name("abc123.txt", b"different content entirely")
+    assert (folder / "pastes" / version).read_bytes() == b"different content entirely"
     assert (folder / "pastes" / "abc123.txt").read_bytes() == b"original"
 
 

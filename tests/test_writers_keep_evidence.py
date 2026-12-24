@@ -21,6 +21,7 @@ pending for `ccw repair` too (doctor's a60d50d rule): no render, no refusal, no
 alert, exit 0, one log line.
 """
 
+import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -155,9 +156,15 @@ def test_no_writer_records_damage_as_the_new_truth(
 
     WRITERS[writer](ccw_env, config)
 
-    assert records_for(manifest_of(folder), kind) == records_for(before, kind), (
+    old = cast(list[dict[str, object]], records_for(before, kind))
+    new = cast(list[dict[str, object]], records_for(manifest_of(folder), kind))
+    assert [r for r in new if r in old] == old, (
         f"{writer} rewrote the {kind} record over {damage}"
     )
+    # A storing sweep also keeps the intact source beside a damaged side file
+    # (DESIGN 15, 2026-12-25). Any added record is those intact bytes, never the damage.
+    intact = hashlib.sha256(original).hexdigest()
+    assert all(r["sha256"] == intact for r in new if r not in old)
     healed = targets(folder)[kind].read_bytes() == original
     if healed:
         assert full_problems(config) == [], f"{writer} healed the file but a problem remains"

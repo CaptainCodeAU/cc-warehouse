@@ -22,7 +22,7 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
-A session's `file-history/starter.json`, a small state file Claude Code rewrites in place, no longer raises a "sidecar(s) refused" desktop alert each night. Each changed version is archived beside the first as `starter.<sha12>.json`.
+A side file that Claude Code changes under a name the archive already holds (a saved file version, a tool result, a todo list) is now kept beside the first copy as `<name>.<sha12>`, instead of being refused with a desktop alert. Nothing is overwritten.
 
 ### 0.1.15 - 2026-12-24
 

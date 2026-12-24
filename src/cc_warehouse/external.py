@@ -54,11 +54,6 @@ from pathlib import Path
 FILE_HISTORY_DIR = "file-history"
 TODOS_DIR = "todos"
 
-# Claude Code's own small state file in a session's file-history dir ({by, now,
-# unsent}), rewritten in place as sessions hand over. Not a snapshot: a changed
-# one is expected, so the archive keeps each version (DESIGN 15, 2026-12-25).
-STARTER_FILE = "starter.json"
-
 # The stores this module knows how to reach. Every name here must have a copier,
 # and the oracle suite asserts it, for the same reason `sidecars.COPIERS` does.
 SESSION_STORES = frozenset({FILE_HISTORY_DIR, TODOS_DIR})

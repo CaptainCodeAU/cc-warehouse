@@ -32,7 +32,14 @@ from typing import cast
 
 from cc_warehouse import archive, sidecars, store
 from cc_warehouse.render import RenderOptions
-from conftest import DEFAULT_UUID, SRC_ROOT, basic_session, subagent_meta, subagent_session
+from conftest import (
+    DEFAULT_UUID,
+    SRC_ROOT,
+    basic_session,
+    subagent_meta,
+    subagent_session,
+    version_name,
+)
 
 ZONE = "Australia/Melbourne"
 OPTS = RenderOptions()
@@ -125,7 +132,7 @@ def test_a_second_copy_of_the_same_bytes_writes_nothing(tmp_path: Path) -> None:
     assert again.unchanged == 2
 
 
-def test_a_same_name_different_bytes_file_is_refused_and_the_original_kept(
+def test_a_same_name_different_bytes_file_is_kept_beside_the_original(
     tmp_path: Path,
 ) -> None:
     """R5. There is no larger-is-better argument for a tool result the way there
@@ -133,9 +140,11 @@ def test_a_same_name_different_bytes_file_is_refused_and_the_original_kept(
     folder = parent_folder(tmp_path)
     src = source_tool_results(tmp_path)
     archive.copy_companion_dir(folder, "tool-results", src)
-    (src / STDOUT_NAME).write_bytes(b"completely different content entirely")
+    later = b"completely different content entirely"
+    (src / STDOUT_NAME).write_bytes(later)
     result = archive.copy_companion_dir(folder, "tool-results", src)
-    assert result.refused == (STDOUT_NAME,)
+    assert (result.written, result.refused) == (1, ())
+    assert (folder / "tool-results" / version_name(STDOUT_NAME, later)).read_bytes() == later
     assert (folder / "tool-results" / STDOUT_NAME).read_bytes() == STDOUT_BYTES
 
 

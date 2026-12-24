@@ -24,6 +24,7 @@ from typing import cast
 from cc_warehouse import store
 from conftest import (
     basic_session,
+    block_version,
     mark_archive,
     run_ccw,
     tree_snapshot,
@@ -512,6 +513,7 @@ def test_a_paste_collision_is_refused_and_reported(
     folder = session_folder(archive_root, UUID_A)
     (folder / "pastes").mkdir()
     (folder / "pastes" / f"{HASH_1}.txt").write_bytes(b"content A")
+    block_version(folder / "pastes" / f"{HASH_1}.txt", b"content B")
     plant_paste(ccw_env, HASH_1, b"content B")
     row = history_row(UUID_A, {"1": {"id": 1, "type": "text", "contentHash": HASH_1}})
     plant_history(ccw_env, row)

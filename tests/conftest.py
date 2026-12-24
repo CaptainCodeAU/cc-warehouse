@@ -10,6 +10,7 @@ nothing is ported from the specimen suite (FINDINGS F6).
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -347,6 +348,19 @@ def ccw_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     # Found 2026-09-06: 22 tests failed only on GitHub CI for this reason.
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     return env
+
+
+def version_name(name: str, data: bytes) -> str:
+    """The name a changed side file is kept under (DESIGN 15, 2026-12-25)."""
+    path = Path(name)
+    return f"{path.stem}.{hashlib.sha256(data).hexdigest()[:12]}{path.suffix}"
+
+
+def block_version(archived: Path, data: bytes) -> None:
+    """Fill the version name `data` would take beside `archived` with other
+    bytes: the one way left to make a side file refused, for the tests of how a
+    refusal is reported."""
+    archived.with_name(version_name(archived.name, data)).write_bytes(b"other bytes hold this name")
 
 
 def mark_archive(archive_root: Path, zone: str = "UTC") -> Path:

@@ -27,11 +27,23 @@ import pytest
 
 from cc_warehouse import notify
 from cc_warehouse.config import Config
-from conftest import basic_session, mark_archive, run_ccw, warehouse_root, write_transcript
+from conftest import (
+    basic_session,
+    block_version,
+    mark_archive,
+    run_ccw,
+    warehouse_root,
+    write_transcript,
+)
 
 ZONE = "Australia/Melbourne"
 UUID_A = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 ENCODED = "-home-alice-projects-widget"
+
+
+def held_result(archive_root: Path) -> Path:
+    """The archived copy of the one tool result these refusal tests plant."""
+    return next(archive_root.glob("*/*/tool-results/b3ace6uqd.txt"))
 
 
 def configure(env: dict[str, str], archive_root: Path) -> None:
@@ -526,6 +538,9 @@ def test_a_refused_sidecar_also_raises_one_alert(
     assert fired == []
 
     (results / "b3ace6uqd.txt").write_bytes(b"a different capture entirely\n")
+    block_version(
+        held_result(archive_root), b"a different capture entirely\n"
+    )
     assert run_cli(["sweep", "--quiet"]).code == 0
     assert len(fired) == 1, fired
     assert "b3ace6uqd.txt" in fired[0]
@@ -553,6 +568,9 @@ def test_a_repeated_refusal_does_not_alert_twice(
     (results / "b3ace6uqd.txt").write_bytes(b"the first capture\n")
     assert run_cli(["sweep", "--quiet"]).code == 0
     (results / "b3ace6uqd.txt").write_bytes(b"a different capture\n")
+    block_version(
+        held_result(archive_root), b"a different capture\n"
+    )
     assert run_cli(["sweep", "--quiet"]).code == 0
     fired.clear()
     assert run_cli(["sweep", "--quiet"]).code == 0

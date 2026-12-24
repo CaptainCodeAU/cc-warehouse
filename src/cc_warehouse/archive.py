@@ -213,7 +213,7 @@ MODEL_CALLS_DIR = sidecars.MODEL_CALLS_DIR
 # (`<sha12>.json`, the `_memory-history` pattern). Not in GENERATED_NAMES (R4).
 PRECOMPACT_HISTORY_DIR = "precompact-history"
 _PRECOMPACT_VERSION_HEX = 12
-_STARTER_VERSION_HEX = 12
+_VERSION_HEX = 12
 _META = "meta.json"
 
 # The per-session anomaly record (ticket 38), and it is a NOTICE FILE rather
@@ -576,8 +576,8 @@ def write_companion_file(
     a `<stamp>_` prefix like sub-agent folders get, would have to come from the
     file's mtime, which R12 forbids as a source of displayed time.
 
-    Goes through `store.write_if_absent`, so a file already there with different
-    bytes is refused rather than overwritten (R5). The caller records the
+    Never overwrites (R5): bytes that differ from the file already there are kept
+    beside it as a version (`_write_version`). The caller records the rare
     refusal; this returns it.
     """
     outcome = _write_one(session_dir / name, relative, data)
@@ -601,22 +601,21 @@ def _write_one(destination_dir: Path, relative: Path, data: bytes) -> str:
     # Anchored at the session folder (or the stranded folder), which must
     # exist already; `destination_dir` itself (tool-results/, todos/) may not.
     make_below(destination_dir.parent, target.parent)
-    return store.write_if_absent(target, data)
+    outcome = store.write_if_absent(target, data)
+    return _write_version(target, data) if outcome == "refused" else outcome
 
 
-def _write_version(destination_dir: Path, relative: Path, data: bytes) -> str:
-    """Keep a changed `starter.json` as `starter.<sha12>.json` beside the first
-    copy (DESIGN 15, 2026-12-25). Nothing is overwritten, so R5 holds, and the
-    `store.write_if_absent` answer is the caller's as usual."""
-    digest = store.sha256_hex(data)[:_STARTER_VERSION_HEX]
-    return _write_one(
-        destination_dir, relative.with_name(f"{relative.stem}.{digest}{relative.suffix}"), data
-    )
+def _write_version(target: Path, data: bytes) -> str:
+    """Keep bytes whose name is taken by DIFFERENT bytes, beside the first copy,
+    as `<stem>.<sha12><suffix>` (DESIGN 15, 2026-12-25). Nothing is overwritten
+    (R5) and a second pass finds the version already there. "refused" is left
+    for a version name that itself holds other bytes."""
+    digest = store.sha256_hex(data)[:_VERSION_HEX]
+    version = target.with_name(f"{target.stem}.{digest}{target.suffix}")
+    return store.write_if_absent(version, data)
 
 
-def _mirror_tree(
-    destination: Path, source_dir: Path, *, versioned: str | None = None
-) -> SidecarCopy:
+def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
     """Copy every file under `source_dir` to the same relative path under
     `destination`, skipping ignored names at any depth.
 
@@ -626,9 +625,6 @@ def _mirror_tree(
 
     Per-file failures are collected and the pass continues (R10). One unreadable
     file must never cost a capture the other 2,083.
-
-    `versioned` names the one top-level file that is rewritten in place at its
-    source: a changed copy of it is kept as a version instead of refused.
     """
     try:
         candidates = sorted(source_dir.rglob("*"))
@@ -645,10 +641,7 @@ def _mirror_tree(
         try:
             if not source.is_file():
                 continue
-            data = source.read_bytes()
-            outcome = _write_one(destination, relative, data)
-            if outcome == "refused" and relative.as_posix() == versioned:
-                outcome = _write_version(destination, relative, data)
+            outcome = _write_one(destination, relative, source.read_bytes())
         except (OSError, ValueError) as exc:  # noqa: PERF203 - R10: name it and carry on
             errors.append(f"{relative.as_posix()}: {type(exc).__name__}: {exc}")
             continue
@@ -678,8 +671,7 @@ def copy_companion_dir(session_dir: Path, name: str, source_dir: Path) -> Sideca
     """
     if name not in COMPANION_MANIFEST_KEYS:
         raise ValueError(f"not a known companion directory: {name!r}")
-    versioned = external.STARTER_FILE if name == FILE_HISTORY_DIR else None
-    copied = _mirror_tree(session_dir / name, source_dir, versioned=versioned)
+    copied = _mirror_tree(session_dir / name, source_dir)
     if copied.written:
         mark_dirty(session_dir)  # once per directory, not once per file
     return copied
@@ -929,7 +921,7 @@ def write_stranded_file_history(archive_root: Path, source_dir: Path) -> Sidecar
         / build.component(source_dir.name)
     )
     make_folder(archive_root, target)
-    copied = _mirror_tree(target, source_dir, versioned=external.STARTER_FILE)
+    copied = _mirror_tree(target, source_dir)
     note = {
         "schema": 1,
         "dir_name": source_dir.name,
@@ -1456,8 +1448,8 @@ def copy_model_calls(session_dir: Path, source_dir: Path) -> SidecarCopy:
     rule is the sub-agent growth rule, not `write_if_absent`: absent is
     written; the same bytes are unchanged; a LONGER file whose first
     <archived bytes> hash to the archived copy replaces it (R1: the hash
-    decides, size only picks which bytes to hash); anything else is refused
-    and left alone (R5), for the caller to record (F6).
+    decides, size only picks which bytes to hash); anything else is kept
+    beside it as a version (`_write_version`), never over it (R5).
     """
     destination = session_dir / MODEL_CALLS_DIR
     try:
@@ -1532,7 +1524,7 @@ def _grow_one(destination_dir: Path, relative: Path, data: bytes) -> str:
     if len(data) > len(held) and store.sha256_hex(data[: len(held)]) == store.sha256_hex(held):
         store.atomic_write(target, data)
         return "wrote"
-    return "refused"
+    return _write_version(target, data)
 
 
 def custom_title_record(session_dir: Path) -> dict[str, object]:

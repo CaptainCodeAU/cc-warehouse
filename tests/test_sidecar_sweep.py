@@ -20,12 +20,14 @@ from typing import cast
 
 from conftest import (
     basic_session,
+    block_version,
     hook_payload,
     mark_archive,
     run_ccw,
     settle_render,
     subagent_session,
     tree_snapshot,
+    version_name,
     warehouse_root,
     write_transcript,
 )
@@ -247,6 +249,30 @@ def test_a_sidecar_is_never_written_before_its_parent_folder_exists(
     assert (folder / "tool-results" / STDOUT_NAME).is_file()
 
 
+def test_a_changed_tool_result_is_kept_with_no_refusal_and_no_notice(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Gavin's ruling, 25 Dec 2026: both copies are kept, once, and nothing alerts."""
+    archive_root = tmp_path / "archive"
+    configure(ccw_env, archive_root)
+    plant_session(ccw_env)
+    plant_tool_result(ccw_env)
+    sweep(ccw_env)
+    later = b"a later capture"
+    plant_tool_result(ccw_env, data=later)
+    sweep(ccw_env)
+    kept = session_folder(archive_root) / "tool-results"
+    names = {STDOUT_NAME, version_name(STDOUT_NAME, later)}
+    assert {p.name for p in kept.iterdir()} == names
+    assert (kept / STDOUT_NAME).read_bytes() == STDOUT_BYTES
+    assert not (session_folder(archive_root) / "sidecars.json").exists()
+    assert log_lines(ccw_env, "refused") == []
+    sweep(ccw_env)
+    assert {p.name for p in kept.iterdir()} == names
+    listed = json.loads((session_folder(archive_root) / "manifest.json").read_text("utf-8"))
+    assert {r["name"] for r in listed["tool_results"]} == names
+
+
 def test_a_same_name_different_bytes_file_is_refused_and_reported(
     ccw_env: dict[str, str], tmp_path: Path
 ) -> None:
@@ -256,6 +282,10 @@ def test_a_same_name_different_bytes_file_is_refused_and_reported(
     plant_tool_result(ccw_env)
     sweep(ccw_env)
     plant_tool_result(ccw_env, data=b"a completely different capture")
+    block_version(
+        session_folder(archive_root) / "tool-results" / STDOUT_NAME,
+        b"a completely different capture",
+    )
     sweep(ccw_env)
     notice = json.loads((session_folder(archive_root) / "sidecars.json").read_text("utf-8"))
     assert notice["refused"] == [f"tool-results/{STDOUT_NAME}"]
@@ -450,6 +480,10 @@ def test_a_sweep_refusal_reaches_the_audit_log_like_the_hooks_does(
     plant_tool_result(ccw_env)
     sweep(ccw_env)
     plant_tool_result(ccw_env, data=b"a completely different capture")
+    block_version(
+        session_folder(archive_root) / "tool-results" / STDOUT_NAME,
+        b"a completely different capture",
+    )
     sweep(ccw_env)
     records = log_lines(ccw_env, "refused")
     assert len(records) == 1, records

@@ -41,6 +41,7 @@ from cc_warehouse import archive, notify, sidecars
 from cc_warehouse.config import Config
 from conftest import (
     basic_session,
+    block_version,
     hook_payload,
     mark_archive,
     run_ccw,
@@ -48,6 +49,7 @@ from conftest import (
     settle_companions,
     subagent_meta,
     subagent_session,
+    version_name,
     warehouse_root,
     write_transcript,
 )
@@ -400,7 +402,7 @@ def test_an_appended_record_replaces_the_smaller_copy_silently(
     assert fired == []
 
 
-def test_a_record_that_changed_without_appending_is_refused_and_kept(
+def test_a_record_that_changed_without_appending_is_kept_beside_the_first(
     ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R5: different bytes that are not an append are not ours to choose between."""
@@ -415,9 +417,10 @@ def test_a_record_that_changed_without_appending_is_refused_and_kept(
     assert run_cli(["sweep", "--quiet"]).code == 0
     folder = session_folder(archive_root)
     assert (folder / MODEL_CALLS / RECORD_NAME).read_bytes() == RECORD_V1
-    body = notice(folder)
-    assert body is not None and body["refused"] == [f"{MODEL_CALLS}/{RECORD_NAME}"]
-    assert len(fired) == 1 and RECORD_NAME in fired[0]
+    version = folder / MODEL_CALLS / version_name(RECORD_NAME, rewritten)
+    assert version.read_bytes() == rewritten
+    assert notice(folder) is None
+    assert fired == []
 
 
 def test_a_shorter_record_never_replaces_the_archived_one(tmp_path: Path) -> None:
@@ -429,7 +432,7 @@ def test_a_shorter_record_never_replaces_the_archived_one(tmp_path: Path) -> Non
     archive.copy_model_calls(folder, source)
     (source / RECORD_NAME).write_bytes(RECORD_V1)
     copied = archive.copy_model_calls(folder, source)
-    assert copied.refused == (RECORD_NAME,)
+    assert (copied.written, copied.refused) == (1, ())
     assert (folder / MODEL_CALLS / RECORD_NAME).read_bytes() == RECORD_V2
 
 
@@ -759,7 +762,9 @@ def test_a_refused_record_logs_one_clean_audit_line(
     plant_session(ccw_env)
     plant_record(ccw_env, RECORD_V1)
     assert run_cli(["sweep", "--quiet"]).code == 0
-    plant_record(ccw_env, model_call_lines(PARENT, 2, source="WebSearch"))
+    rewritten = model_call_lines(PARENT, 2, source="WebSearch")
+    plant_record(ccw_env, rewritten)
+    block_version(session_folder(archive_root) / MODEL_CALLS / RECORD_NAME, rewritten)
     assert run_cli(["sweep", "--quiet"]).code == 0
     refused = [r for r in _log_rows(ccw_env) if r.get("status") == "refused"]
     assert [r["message"] for r in refused] == [f"refused sidecar {MODEL_CALLS}/{RECORD_NAME}"]
@@ -813,6 +818,7 @@ def test_a_known_stranded_dir_still_reports_its_copies_when_one_is_refused(
     folder = tmp_path / "archive" / "widget" / f"2026-05-07_{PARENT}"
     (folder / MODEL_CALLS).mkdir(parents=True)
     (folder / MODEL_CALLS / RECORD_NAME).write_bytes(RECORD_V2)
+    block_version(folder / MODEL_CALLS / RECORD_NAME, RECORD_V1)
     stranded = tmp_path / "src" / PARENT
     (stranded / "tool-results").mkdir(parents=True)
     (stranded / "tool-results" / "a.txt").write_bytes(b"tool output")

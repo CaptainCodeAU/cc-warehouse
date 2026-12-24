@@ -20,6 +20,7 @@ from typing import cast
 
 from conftest import (
     basic_session,
+    block_version,
     hook_payload,
     mark_archive,
     run_ccw,
@@ -329,6 +330,9 @@ def test_a_file_history_refusal_reaches_the_sidecar_notice_and_outcome(
     assert sweep_module.sweep(config).failures == ()
 
     (snaps / SNAP).write_bytes(b"a completely different snapshot")
+    block_version(
+        folder_of(archive_root) / "file-history" / SNAP, b"a completely different snapshot"
+    )
     report = sweep_module.sweep(config)
 
     folder = folder_of(archive_root)

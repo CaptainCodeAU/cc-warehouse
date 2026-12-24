@@ -2883,13 +2883,22 @@ first line that is not JSON on its own, or a `loglines` object with nothing afte
 **What pins it.** `tests/reference_parser.py` is 0.1.13's parser, frozen; every answer must
 equal it, however the payload is cut. Tests: `tests/test_parser_streaming.py`.
 
-### 2026-12-25 - a changed `file-history/starter.json` is kept as a version
+### 2026-12-25 - a changed side file is kept beside the first copy, not refused
 
-Claude Code writes `starter.json` ({by, now, unsent}) into a session's `file-history/`
-folder and rewrites it in place when another session takes over (472 of them on this Mac,
-25 Dec 2026). It is state, not a snapshot, so the R5 refusal fired on ordinary use: one
-desktop alert per session, every night, seen by the principal on 25 Dec, and the later
-version was never archived. Decision: the first copy stays as it is, and each changed
-version is written beside it as `file-history/starter.<sha12>.json` (the
-`precompact-history` naming). Nothing is overwritten, so R5 holds. Every other name in
-`file-history/`, and every other sidecar, is still refused and still alerts.
+Ruling: Gavin, cc-warehouse 4c89dd3f Q1 (v2): A ("Keep both copies, for every kind of side
+file"). Record: cc-warehouse #13002.
+
+Measured (25 Dec 2026, this Mac): Claude Code rewrites `file-history/starter.json` in place
+and reuses snapshot names, so the R5 refusal fired on ordinary use, with one desktop alert
+per session. 9 real files (304 KB) in 2 sessions were never archived.
+
+Decision:
+1. A side file whose name already holds different bytes is written beside the first copy as
+   `<stem>.<sha12><suffix>`. The first copy is never overwritten, so R5 holds, and a second
+   pass finds the version there and writes nothing.
+2. It covers every side file: `tool-results/`, `workflows/`, `file-history/`, `todos/`,
+   `pastes/`, the stranded folders, and `model-calls/` when the change is not an append (an
+   append still replaces). This narrows the refusals of tickets 38 and 39 and item 1 of the
+   2026-12-09 entry. Transcripts and sub-agents keep their own rules.
+3. A refusal is left for one case: the version name itself holds other bytes. It is still
+   logged, noted and alerted as before.

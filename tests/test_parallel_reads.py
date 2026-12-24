@@ -239,7 +239,7 @@ def test_the_pooled_run_matches_the_serial_run_exactly(
     # The control: the scenario really exercised writes, refusals and failures of
     # the verify, so equality below is not two empty reports agreeing.
     actions = {a for _i, a, _d in cast(list[tuple[str, str, str]], serial["sweep2"])}
-    assert {"archived-sidecars", "refused-sidecar", "refused-subagent"} <= actions, actions
+    assert {"archived-sidecars", "refused-subagent"} <= actions, actions
     assert any(a == "built" for _i, a, _d in cast(list[tuple[str, str, str]], serial["build2"]))
 
     for key in serial:

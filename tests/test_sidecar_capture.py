@@ -20,6 +20,7 @@ from typing import cast
 
 from conftest import (
     basic_session,
+    block_version,
     hook_payload,
     mark_archive,
     run_ccw,
@@ -405,6 +406,9 @@ def test_a_refused_sidecar_is_recorded_rather_than_swallowed(
     fire_hook(ccw_env, transcript)
     settle_companions(ccw_env)
     (sidecar_root(ccw_env) / "tool-results" / STDOUT_NAME).write_bytes(b"different bytes here")
+    block_version(
+        session_folder(archive_root) / "tool-results" / STDOUT_NAME, b"different bytes here"
+    )
     grow(transcript)
     fire_hook(ccw_env, transcript)
     settle_companions(ccw_env, expected=2)
@@ -426,6 +430,9 @@ def test_a_refused_sidecar_is_named_in_the_audit_log_too(
     fire_hook(ccw_env, transcript)
     settle_companions(ccw_env)
     (sidecar_root(ccw_env) / "tool-results" / STDOUT_NAME).write_bytes(b"different bytes here")
+    block_version(
+        session_folder(archive_root) / "tool-results" / STDOUT_NAME, b"different bytes here"
+    )
     grow(transcript)
     fire_hook(ccw_env, transcript)
     settle_companions(ccw_env, expected=2)
