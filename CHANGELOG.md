@@ -22,6 +22,14 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.15 - 2026-12-24
+
+`ccw doctor` is light again. It parsed every transcript not yet captured in full, twice, for one timestamp each: with 140 waiting (1,077 MB) one run took 105 s, 70 s of it processor time, so the session-start check hit its 45 s limit and gave no verdict for hours. It now reads each file from its end, hashes only the files whose hash can change the answer, and walks the source tree once less. Same answers; on the same machine a run takes 8 s, 3 s of it processor time.
+
+The `cc-capture` plugin's session-start check gives way to your work. Doctor runs at the lowest priority (nice 19, and the background band on a Mac), with 120 s to answer instead of 45. A good verdict stands for 30 minutes, so most starts ask nothing; a failure, a timeout or a killed check is never reused, and a capture error logged since ends the reuse. When a check gets no answer and the last good one is over 3 hours old, the start says so.
+
+The page drawing version is unchanged, so upgrading forces no re-render of the archive.
+
 ### 0.1.14 - 2026-12-22
 
 `ccw archive --verify` no longer needs gigabytes of memory. It held each session file whole, as bytes, text, lines and decoded entries at once, and read every sub-agent and side file whole beside it, so a 4 GB machine killed it. It now reads each file a block at a time, hashing and parsing in the same read. On a generated 2.2 GB archive (Linux, 16 threads) the whole process peaked at 403 MB, down from 2,804 MB. Every recorded file is still read and hashed in full, and every problem line, total and exit code is the same as 0.1.13's.
