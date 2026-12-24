@@ -232,6 +232,7 @@ silently.
 | `ccw repair` | re-render recent archive folders `doctor`'s desync check flags |
 | `ccw reconcile` | list sessions on record as permanently unrecoverable |
 | `ccw search` | find sessions by words, across every machine's archive (`--update`) |
+| `ccw holds` | of `sha256 TAB path` lines on stdin, print those whose archived copy matches |
 | `ccw reindex` | rebuild the catalog from the archive tree alone |
 | `ccw project` | list / show / rename / move / merge projects |
 | `ccw import` | adopt a foreign transcript tree (`--from DIR`) |

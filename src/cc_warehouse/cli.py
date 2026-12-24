@@ -30,6 +30,7 @@ from cc_warehouse import (
     capture,
     catalog,
     doctor,
+    holds,
     import_tree,
     migrate,
     notify,
@@ -76,6 +77,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("reconcile", "list sessions on record as permanently unrecoverable"),
     ("verify", "re-hash objects and cross-check the catalog"),
     ("archive", "build (or --verify) the archive-first tree at --to DIR"),
+    ("holds", "of `sha256 TAB path` lines on stdin, print those the archive holds"),
     ("reindex", "rebuild catalog.sqlite from the archive tree alone"),
     ("search", "find sessions by words, across every machine's archive (--update)"),
     ("version", "print the ccw version"),
@@ -2869,6 +2871,40 @@ def _archive_verify(target: Path, zone: str) -> int:
     return 1 if problems else 0
 
 
+def _run_holds() -> int:
+    """`ccw holds` (#11586): print back, unchanged, each `sha256 TAB path` line whose
+    file and archived copy were both read just now and both match. Everything else
+    is counted on stderr, and every error is named there. Exit 0 when each line got
+    an answer, 1 when a file could not be read or a line was malformed, 2 when the
+    archive itself cannot answer. A caller acts on the printed lines alone."""
+    config = _load(())
+    root = config.archive_root
+    if root is None:
+        print("Error: holds needs an archive (no [archive_root] is set)", file=sys.stderr)
+        return 2
+    problem = archive.root_problem(root, config.archive_timezone, warehouse_root=config.root)
+    if problem is not None:
+        print(f"Error: {problem}", file=sys.stderr)
+        return 2
+    counts: dict[str, int] = {}
+    try:
+        for answer in holds.answers(root, sys.stdin.read().split("\n")):
+            counts[answer.verdict] = counts.get(answer.verdict, 0) + 1
+            if answer.verdict == holds.HELD:
+                print(answer.line, flush=True)
+            elif answer.verdict == holds.ERROR:
+                print(f"holds: {answer.why}: {answer.line}", file=sys.stderr)
+    except OSError as exc:
+        print(f"Error: the archive could not be listed: {exc}", file=sys.stderr)
+        return 2
+    rest = "".join(f", {n} {name}" for name, n in sorted(counts.items()) if name != holds.HELD)
+    print(
+        f"holds: {counts.get(holds.HELD, 0)} of {sum(counts.values())} held{rest}",
+        file=sys.stderr,
+    )
+    return 1 if counts.get(holds.ERROR) else 0
+
+
 def _run_reindex(args: Sequence[str]) -> int:
     """`ccw reindex [--from DIR] [--to DIR] [--dry-run]` (ticket 27, slice 27.1).
 
@@ -3502,6 +3538,10 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         # apply.
         True,
     ),
+    "holds": (
+        (("(no options)", "reads each file and its archived copy in full; writes NOTHING"),),
+        False,
+    ),
     "reindex": (
         (
             ("--from DIR", "the archive tree to read (default: [archive_root])"),
@@ -3740,6 +3780,8 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_verify()
     if verb == "archive":
         return _run_archive(args)
+    if verb == "holds":
+        return _run_holds()
     if verb == "reindex":
         return _run_reindex(args)
     if verb == "share":

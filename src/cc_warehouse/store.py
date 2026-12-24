@@ -92,6 +92,17 @@ def sha256_file(path: Path, limit: int | None = None) -> str:
     return digest.hexdigest()
 
 
+def sha256_on_drive(path: Path) -> str:
+    """`sha256_file`, read past this machine's file cache where the system allows
+    it, so the answer is about what the drive holds (#11586, #13012)."""
+    digest = hashlib.sha256()
+    with path.open("rb", buffering=0) as handle:
+        _past_cache(handle.fileno())
+        while block := handle.read(FILE_BLOCK_BYTES):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 # The name `atomic_write`'s mkstemp gives its temp file: `.<name>.<8 chars>.tmp`,
 # 8 from tempfile's own alphabet. Owned here, beside the one writer that makes
 # such files, so nothing else re-derives the shape (R9).

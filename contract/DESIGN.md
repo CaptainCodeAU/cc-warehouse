@@ -266,6 +266,7 @@ emit plus the hardening rules from SPEC section 7.
 | `ccw doctor` | is capture actually working, and if not since when: `ccw` reachability, whether a capture hook is registered, whether it has EVER fired and when it last did, the uncaptured gap, the effective config, and the last integrity outcome. READ-ONLY by construction and proved so by snapshot, not asserted. Exits non-zero when capture is not working, so it composes into cron and a session-start check (section 15, 2026-08-03, ticket 23) |
 | `ccw verify` | re-hash objects against their names; catalog/object cross-check |
 | `ccw archive` | build the archive-first tree at `--to DIR`, or `--verify` an existing one; `--zone NAME` overrides `archive_timezone` (section 15, 2026-08-02, ticket 19). `--to` is required and refuses the warehouse itself; `--verify` writes nothing; honors the content flags |
+| `ccw holds` | read-only: of the `sha256 TAB path` lines on stdin, print back unchanged those whose source file AND archived copy were both read in full in this call and both hash to the sum. Never asks the catalog or a manifest. Counts on stderr; exit 1 when a file could not be read or a line is malformed, 2 when the archive is not proven or cannot be listed (section 15, 2026-12-25) |
 | `ccw reindex` | rebuild `catalog.sqlite` from the archive tree ALONE, which is what makes "the catalog is a disposable index" (section 15, 2026-08-02) a demonstrable property rather than a claim. `--from DIR` (default `archive_root`), `--to DIR` (default the warehouse root, so a rebuild can be proved beside a live one), `--dry-run` rehearses and writes NOTHING. Staged as a tmp FILE and moved with `os.replace` (R2). REFUSES a tree with no session folders. REPORTS what a tree cannot give back: `capture_event` history, superseded versions (a folder is keyed by uuid, so it holds one copy), and every project whose `project.json` is missing or unreadable (section 15, 2026-08-05, ticket 27.1) |
 | `ccw version` | version (also `-v`) |
 | v1.1: `ccw search`; v1.2: `ccw mcp` | per BRAINSTORM cut (`ccw import` landed early, 2026-08-04, ticket 25.4: the data it rescues exists in one place and `~/.claude` is scheduled to go) |
@@ -2948,3 +2949,17 @@ Records: cc-warehouse #10256, #10257, #11539. The first two close items 8 and 9 
    packed session's side folder after the packing is not copied until the transcript is
    unpacked.
 Tests: `tests/test_side_folder_edges.py`.
+
+### 2026-12-25 - `ccw holds`, proof that the archive has an exact file
+
+Record: cc-warehouse #11586. Asked for by the weekly packing of transcripts 14 days old, which
+changes them in place and must first know the archive holds the same bytes.
+
+A yes means both files were read in full in that call: the source, because it may have grown
+since the caller hashed it, and the archived copy, past the file cache, because #13012 showed a
+copy whose name and size were right and whose bytes were not. Names and content only pick
+which archived files to read. The caller must still see that the source has not changed
+between the answer and its own write.
+
+Not covered, so never a yes: a payload filed under `_not-sessions/`, and side files.
+Tests: `tests/test_holds.py`.
