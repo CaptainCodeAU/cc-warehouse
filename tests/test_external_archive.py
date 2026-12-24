@@ -148,6 +148,50 @@ def test_a_changed_snapshot_under_the_same_name_is_refused(tmp_path: Path) -> No
     assert (folder / "file-history" / SNAP).read_bytes() == SNAP_BYTES
 
 
+def test_a_changed_starter_file_is_kept_as_a_version_and_never_refused(tmp_path: Path) -> None:
+    """`starter.json` is Claude Code's own state, rewritten in place, so a change
+    is expected. Refusing it raised a desktop alert per session every night (670
+    log lines by 25 Dec 2026) and kept only the first version."""
+    folder = parent_folder(tmp_path)
+    src = source_history(tmp_path)
+    first, second = b'{"now": null, "unsent": [1]}', b'{"now": "x", "unsent": []}'
+    (src / "starter.json").write_bytes(first)
+    archive.copy_companion_dir(folder, "file-history", src)
+    (src / "starter.json").write_bytes(second)
+
+    changed = archive.copy_companion_dir(folder, "file-history", src)
+    assert (changed.written, changed.refused, changed.errors) == (1, (), ())
+    kept = folder / "file-history"
+    version = kept / f"starter.{store.sha256_hex(second)[:12]}.json"
+    assert (kept / "starter.json").read_bytes() == first
+    assert version.read_bytes() == second
+
+    again = archive.copy_companion_dir(folder, "file-history", src)
+    assert (again.written, again.refused) == (0, ())
+
+
+def test_only_the_top_level_starter_of_file_history_is_versioned(tmp_path: Path) -> None:
+    folder = parent_folder(tmp_path)
+    src = tmp_path / "tool-results"
+    src.mkdir()
+    (src / "starter.json").write_bytes(b"1")
+    archive.copy_companion_dir(folder, "tool-results", src)
+    (src / "starter.json").write_bytes(b"2")
+    result = archive.copy_companion_dir(folder, "tool-results", src)
+    assert result.refused == ("starter.json",)
+
+
+def test_a_stranded_changed_starter_file_is_kept_too(tmp_path: Path) -> None:
+    root = tmp_path / "archive"
+    archive.init_root(root, ZONE)
+    src = source_history(tmp_path)
+    (src / "starter.json").write_bytes(b"1")
+    archive.write_stranded_file_history(root, src)
+    (src / "starter.json").write_bytes(b"2")
+    result = archive.write_stranded_file_history(root, src)
+    assert (result.written, result.refused) == (1, ())
+
+
 def test_a_todo_file_is_copied_by_name_into_the_todos_directory(tmp_path: Path) -> None:
     """`todos/` is loose FILES keyed by a name prefix, not a directory per session,
     so it uses the file-level writer rather than the tree mirror."""

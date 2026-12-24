@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A session's `file-history/starter.json`, a small state file Claude Code rewrites in place, no longer raises a "sidecar(s) refused" desktop alert each night. Each changed version is archived beside the first as `starter.<sha12>.json`.
+
 ### 0.1.15 - 2026-12-24
 
 `ccw doctor` is light again. It parsed every transcript not yet captured in full, twice, for one timestamp each: with 140 waiting (1,077 MB) one run took 105 s, 70 s of it processor time, so the session-start check hit its 45 s limit and gave no verdict for hours. It now reads each file from its end, hashes only the files whose hash can change the answer, and walks the source tree once less. Same answers; on the same machine a run takes 8 s, 3 s of it processor time.

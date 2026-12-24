@@ -2882,3 +2882,14 @@ first line that is not JSON on its own, or a `loglines` object with nothing afte
 
 **What pins it.** `tests/reference_parser.py` is 0.1.13's parser, frozen; every answer must
 equal it, however the payload is cut. Tests: `tests/test_parser_streaming.py`.
+
+### 2026-12-25 - a changed `file-history/starter.json` is kept as a version
+
+Claude Code writes `starter.json` ({by, now, unsent}) into a session's `file-history/`
+folder and rewrites it in place when another session takes over (472 of them on this Mac,
+25 Dec 2026). It is state, not a snapshot, so the R5 refusal fired on ordinary use: one
+desktop alert per session, every night, seen by the principal on 25 Dec, and the later
+version was never archived. Decision: the first copy stays as it is, and each changed
+version is written beside it as `file-history/starter.<sha12>.json` (the
+`precompact-history` naming). Nothing is overwritten, so R5 holds. Every other name in
+`file-history/`, and every other sidecar, is still refused and still alerts.

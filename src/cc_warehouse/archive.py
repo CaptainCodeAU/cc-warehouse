@@ -213,6 +213,7 @@ MODEL_CALLS_DIR = sidecars.MODEL_CALLS_DIR
 # (`<sha12>.json`, the `_memory-history` pattern). Not in GENERATED_NAMES (R4).
 PRECOMPACT_HISTORY_DIR = "precompact-history"
 _PRECOMPACT_VERSION_HEX = 12
+_STARTER_VERSION_HEX = 12
 _META = "meta.json"
 
 # The per-session anomaly record (ticket 38), and it is a NOTICE FILE rather
@@ -603,7 +604,19 @@ def _write_one(destination_dir: Path, relative: Path, data: bytes) -> str:
     return store.write_if_absent(target, data)
 
 
-def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
+def _write_version(destination_dir: Path, relative: Path, data: bytes) -> str:
+    """Keep a changed `starter.json` as `starter.<sha12>.json` beside the first
+    copy (DESIGN 15, 2026-12-25). Nothing is overwritten, so R5 holds, and the
+    `store.write_if_absent` answer is the caller's as usual."""
+    digest = store.sha256_hex(data)[:_STARTER_VERSION_HEX]
+    return _write_one(
+        destination_dir, relative.with_name(f"{relative.stem}.{digest}{relative.suffix}"), data
+    )
+
+
+def _mirror_tree(
+    destination: Path, source_dir: Path, *, versioned: str | None = None
+) -> SidecarCopy:
     """Copy every file under `source_dir` to the same relative path under
     `destination`, skipping ignored names at any depth.
 
@@ -613,6 +626,9 @@ def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
 
     Per-file failures are collected and the pass continues (R10). One unreadable
     file must never cost a capture the other 2,083.
+
+    `versioned` names the one top-level file that is rewritten in place at its
+    source: a changed copy of it is kept as a version instead of refused.
     """
     try:
         candidates = sorted(source_dir.rglob("*"))
@@ -629,7 +645,10 @@ def _mirror_tree(destination: Path, source_dir: Path) -> SidecarCopy:
         try:
             if not source.is_file():
                 continue
-            outcome = _write_one(destination, relative, source.read_bytes())
+            data = source.read_bytes()
+            outcome = _write_one(destination, relative, data)
+            if outcome == "refused" and relative.as_posix() == versioned:
+                outcome = _write_version(destination, relative, data)
         except (OSError, ValueError) as exc:  # noqa: PERF203 - R10: name it and carry on
             errors.append(f"{relative.as_posix()}: {type(exc).__name__}: {exc}")
             continue
@@ -659,7 +678,8 @@ def copy_companion_dir(session_dir: Path, name: str, source_dir: Path) -> Sideca
     """
     if name not in COMPANION_MANIFEST_KEYS:
         raise ValueError(f"not a known companion directory: {name!r}")
-    copied = _mirror_tree(session_dir / name, source_dir)
+    versioned = external.STARTER_FILE if name == FILE_HISTORY_DIR else None
+    copied = _mirror_tree(session_dir / name, source_dir, versioned=versioned)
     if copied.written:
         mark_dirty(session_dir)  # once per directory, not once per file
     return copied
@@ -909,7 +929,7 @@ def write_stranded_file_history(archive_root: Path, source_dir: Path) -> Sidecar
         / build.component(source_dir.name)
     )
     make_folder(archive_root, target)
-    copied = _mirror_tree(target, source_dir)
+    copied = _mirror_tree(target, source_dir, versioned=external.STARTER_FILE)
     note = {
         "schema": 1,
         "dir_name": source_dir.name,
