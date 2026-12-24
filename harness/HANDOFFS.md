@@ -28,6 +28,25 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eighty-fifth handoff, 2026-12-25 (job session cc-warehouse-main-ready-rows: writes are read back, and five small rows)
+
+- **#13012, `e366c35`.** The network drive kept 30,769,152 bytes of a 224,862,628-byte transcript
+  as zeros while write and fsync reported success. Every write of source bytes is now read back
+  and matched, 3 tries, before it replaces a copy; a copy damaged only by zeros is mended. On the
+  real drive, in a scratch folder: 225 MB in 26.4 s, 50 files of 60 KB in 16.7 s, 0 faults seen.
+- **#10256, #10257, #11539, `a0433f2`.** Import skips `model-calls/`; 2 source folders give one
+  steady copy; a packed transcript's side folder is no stray. All 8 new tests fail without the fix.
+- **#11586, `7210ef6`: `ccw holds`.** Tried read-only on 120 real transcripts: 60 of 60 sub-agents
+  held, 0 of 60 main sessions. In all 60 the archive has the whole local file plus one
+  `session-owner` line that was removed locally, so the strict answer is right.
+- **#11768 declined, `66a7a72`.** A test picker built on measured use still picked a median 66% of
+  the suite's seconds over 25 commits. The rule is now in `/wrap-up`: the area's tests while
+  building, the 4 shards at each landing.
+- **Slip:** the first repair design would have replaced any same-size copy whose source matched
+  the catalog. An older test (a changed payload stays held) caught it; only zeros qualify now.
+- Decisions: `contract/DESIGN.md` section 15, 3 entries of 2026-12-25. Not installed by this job.
+  Next: see the captain's log (`engage-go handoff`).
+
 ### Eighty-fourth handoff, 2026-12-24 (job session engage-main-lighter-start-check: the session-start check is light and answers again)
 
 - **The fault, engage #12800.** The principal saw `ccw doctor` at 93.7% of a core. One run took
