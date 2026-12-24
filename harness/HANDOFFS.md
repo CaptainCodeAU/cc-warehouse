@@ -28,6 +28,25 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eighty-fourth handoff, 2026-12-24 (job session engage-main-lighter-start-check: the session-start check is light and answers again)
+
+- **The fault, engage #12800.** The principal saw `ccw doctor` at 93.7% of a core. One run took
+  104.8 s, 74.3 s of it processor time, against the start hook's 45 s limit, so the check gave no
+  good verdict from 11:10 AM that day while 354 starts each spent up to 45 s on it.
+- **Cause, by profile:** not the walk (about 3%). `_overdue` and `_dispatch_gap` each parsed all
+  140 uncaptured transcripts (1,077 MB) in full for one timestamp.
+- **Fix, `72aeb7a`, released as 0.1.15 (`ce846d1`, tag `v0.1.15`).** Doctor reads from the end of
+  the file; the hook runs it at nice 19 in the background band, reuses a good verdict for 30
+  minutes, and names the last good verdict's age past 3 hours. How: `docs/operations.md`.
+- **After, installed:** 3 runs of 5.8 to 8.5 s, 2.9 to 3.7 s of processor time. Seen in a real
+  start: nice 19, priority 4 (the band; nice alone reads 20), then 3 starts that ran nothing.
+- **Same answers.** The end-of-file read equalled the full parse on 100 real transcripts of 142;
+  23 shapes are pinned in `tests/test_doctor_light.py`.
+- **Capture itself was healthy:** all 211 sessions cataloged in 60 hours have their file on the
+  share. Left as records: #12821 (the parser's slow surrogate scan), #12822 (64 sessions that
+  ended with no end hook and wait for the nightly sweep).
+- No `contract/DESIGN.md` entry: no decision there changed, only how doctor reaches its answer.
+
 ### Eighty-third handoff, 2026-12-23 (cc-warehouse-main: redesign stage 1 begun, 0.1.13 released)
 
 - **Stage 1 of the redesign started** on the principal's word (ccw db22973b Q1 (v2): A), record
