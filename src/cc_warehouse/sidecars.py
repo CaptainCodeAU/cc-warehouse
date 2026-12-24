@@ -44,6 +44,7 @@ that the copier recurses: the real `pdf-<uuid>/page-NN.jpg` nesting proves a
 top-level listing is not enough.
 """
 
+import glob
 import os
 import re
 from dataclasses import dataclass
@@ -109,6 +110,9 @@ MEMORY_DIR = "memory"
 PROJECT_KNOWN = frozenset({MEMORY_DIR})
 
 _JSONL_SUFFIX = ".jsonl"
+# A transcript another tool packed in place, once the archive was proved to hold it
+# (#11539). ccw cannot read one, but it is still that session's transcript.
+_PACKED_SUFFIX = ".jsonl.zst"
 
 # What Claude Code really writes inside `subagents/`, measured 2026-09-06: the
 # transcripts, their `.meta.json`, the two forked-skill companions, and a
@@ -141,7 +145,7 @@ MODEL_CALLS_DIR = "model-calls"
 MODEL_CALLS_KNOWN = frozenset({"calls.jsonl.record"})
 SUBAGENT_CHILD_DIRS = frozenset({WORKFLOWS_DIR, MODEL_CALLS_DIR})
 SUBAGENT_CHILD_PATTERN = re.compile(
-    r"^agent-[A-Za-z0-9_.-]+\.(?:jsonl|meta\.json|prefix\.json|forked-skill(?:\.marker)?\.json)$"
+    r"^agent-[A-Za-z0-9_.-]+\.(?:jsonl(?:\.zst)?|meta\.json|prefix\.json|forked-skill(?:\.marker)?\.json)$"
     rf"|^{WORKFLOWS_DIR}$"
     rf"|^{MODEL_CALLS_DIR}$"
 )
@@ -209,11 +213,59 @@ def _entries(directory: Path) -> list[os.DirEntry[str]]:
         return []
 
 
+def twins(directory: Path) -> tuple[Path, ...]:
+    """The other sidecar dirs of the same session, under other project dirs: a
+    session resumed from a second folder has one in each (#10257). Reads directory
+    entries only (F5); an unlistable tree reads as no twins."""
+    try:
+        return tuple(
+            sorted(
+                other
+                for other in directory.parent.parent.glob(f"*/{glob.escape(directory.name)}")
+                if other != directory and other.is_dir()
+            )
+        )
+    except OSError:
+        return ()
+
+
+def is_newest(source: Path) -> bool:
+    """True unless a twin dir holds the same file written later (#10257). R1: the
+    times never say two files are the same, only which of two that differ is the
+    later one; equal times fall to the path, so every pass gives one answer."""
+    copies = [source, *(twin / source.name for twin in twins(source.parent))]
+    dated: list[tuple[int, str]] = []
+    for copy in copies:
+        try:
+            dated.append((copy.stat().st_mtime_ns, str(copy)))
+        except OSError:
+            continue
+    return not dated or max(dated)[1] == str(source)
+
+
+def with_twins(found: SidecarScan) -> SidecarScan:
+    """`found` with the strangers of the session's other sidecar dirs added, so
+    every pass writes the same notice into the one archive folder (#10257)."""
+    if found.sidecar_dir is None:
+        return found
+    scans = [found, *(_scan_dir(twin) for twin in twins(found.sidecar_dir))]
+    return SidecarScan(
+        found.sidecar_dir,
+        found.known,
+        tuple(sorted({name for one in scans for name in one.unknown})),
+        tuple(sorted({name for one in scans for name in one.unknown_inside_subagents})),
+    )
+
+
 def scan(transcript_path: Path, session_uuid: str | None) -> SidecarScan:
     """Sort this session's sidecar children into known, level A and level C."""
     directory = locate(transcript_path, session_uuid)
     if directory is None:
         return SidecarScan(None, (), (), ())
+    return _scan_dir(directory)
+
+
+def _scan_dir(directory: Path) -> SidecarScan:
 
     known: list[str] = []
     unknown: list[str] = []
@@ -256,7 +308,7 @@ def scan_project_dir(project_dir: Path) -> tuple[str, ...]:
         if not entry.is_dir()
         and entry.name not in IGNORED
         and entry.name not in PROJECT_KNOWN
-        and not entry.name.endswith(_JSONL_SUFFIX)
+        and not entry.name.endswith((_JSONL_SUFFIX, _PACKED_SUFFIX))
     ]
     return tuple(sorted(strangers))
 
@@ -270,6 +322,10 @@ def stranded_dirs(project_dir: Path) -> tuple[Path, ...]:
     dir name recorded as a LABEL rather than claimed as identity - a directory
     name is not a session (F4), and the whole reason they are stranded is that
     the file that would have proved otherwise is absent.
+
+    A packed transcript (`<id>.jsonl.zst`) counts as beside them (#11539): 29,574
+    of them on 25 Dec 2026 had made every packed session's folder a stray, read
+    again each night.
     """
     out = [
         Path(entry.path)
@@ -277,6 +333,9 @@ def stranded_dirs(project_dir: Path) -> tuple[Path, ...]:
         if entry.is_dir()
         and entry.name not in IGNORED
         and entry.name not in PROJECT_KNOWN
-        and not (project_dir / f"{entry.name}{_JSONL_SUFFIX}").is_file()
+        and not any(
+            (project_dir / f"{entry.name}{suffix}").is_file()
+            for suffix in (_JSONL_SUFFIX, _PACKED_SUFFIX)
+        )
     ]
     return tuple(sorted(out))

@@ -837,7 +837,9 @@ def _sidecars_into(
         title_file = directory / archive.CUSTOM_TITLE_FILE
         if title_file.is_file():
             try:
-                if archive.write_custom_title(folder, title_file.read_bytes()):
+                if archive.write_custom_title(
+                    folder, title_file.read_bytes(), source=title_file
+                ):
                     written += 1
             except OSError as exc:
                 capture.log_sidecar_trouble(
@@ -848,7 +850,9 @@ def _sidecars_into(
             if not plain_file.is_file():
                 continue
             try:
-                if archive.write_session_file(folder, plain, plain_file.read_bytes()):
+                if archive.write_session_file(
+                    folder, plain, plain_file.read_bytes(), source=plain_file
+                ):
                     written += 1
             except OSError as exc:
                 capture.log_sidecar_trouble(config, parsed.session_uuid, "error", plain, str(exc))
@@ -1081,13 +1085,13 @@ def _archive_one_stranded(
             )
             title_file = stranded / archive.CUSTOM_TITLE_FILE
             if title_file.is_file() and archive.write_custom_title(
-                folder, title_file.read_bytes()
+                folder, title_file.read_bytes(), source=title_file
             ):
                 written += 1
             for plain in sorted(sidecars.PLAIN_FILES):
                 plain_file = stranded / plain
                 if plain_file.is_file() and archive.write_session_file(
-                    folder, plain, plain_file.read_bytes()
+                    folder, plain, plain_file.read_bytes(), source=plain_file
                 ):
                     written += 1
             trouble: list[str] = []

@@ -26,6 +26,8 @@ A transcript, sub-agent or side file is now read back from the drive and matched
 
 A side file that Claude Code changes under a name the archive already holds (a saved file version, a tool result, a todo list) is now kept beside the first copy as `<name>.<sha12>`, instead of being refused with a desktop alert. Nothing is overwritten.
 
+Side folders: `ccw import` no longer reads `subagents/model-calls/` as a sub-agent. A session with a side folder in 2 project folders keeps the newest `custom-title.json`, `precompact.json` and `auto-mode-classifier-error.txt`, instead of the two taking turns. A transcript packed to `<id>.jsonl.zst` counts as a transcript, so its side folder is no longer read again each night as a stray, and doctor's `sidecars` line names 5 files at most, then counts the rest.
+
 ### 0.1.15 - 2026-12-24
 
 `ccw doctor` is light again. It parsed every transcript not yet captured in full, twice, for one timestamp each: with 140 waiting (1,077 MB) one run took 105 s, 70 s of it processor time, so the session-start check hit its 45 s limit and gave no verdict for hours. It now reads each file from its end, hashes only the files whose hash can change the answer, and walks the source tree once less. Same answers; on the same machine a run takes 8 s, 3 s of it processor time.

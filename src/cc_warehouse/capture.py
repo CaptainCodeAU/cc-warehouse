@@ -615,7 +615,7 @@ def _archive_sidecars_of(
         if not source.is_file():
             continue
         try:
-            archive.write_session_file(parent, name, source.read_bytes())
+            archive.write_session_file(parent, name, source.read_bytes(), source=source)
         except OSError as exc:
             log_sidecar_trouble(config, session_uuid, "error", name, str(exc))
     _, extra_refused = fold_session_extras(config, session_uuid, parent, directory)
@@ -691,7 +691,7 @@ def _archive_custom_title_of(
         )
         if parent is None:
             return
-        archive.write_custom_title(parent, title_file.read_bytes())
+        archive.write_custom_title(parent, title_file.read_bytes(), source=title_file)
     except Exception as exc:  # noqa: BLE001 - see DESIGN 12; the session is already stored
         log_sidecar_trouble(config, session_uuid, "error", archive.CUSTOM_TITLE_FILE, str(exc))
 

@@ -2930,3 +2930,21 @@ Decision:
 The limit, named: a read past this machine's cache proves what the drive answers then, not
 what its disk holds later. The weekly full verify is still the check for that.
 Tests: `tests/test_checked_writes.py`.
+
+### 2026-12-25 - three edges of side folders
+
+Records: cc-warehouse #10256, #10257, #11539. The first two close items 8 and 9 of the
+2026-12-09 entry.
+
+1. `migrate.walk_jsonl` prunes `subagents/model-calls/` and reports it, as the hook and the
+   sweep do.
+2. When a session has a side folder in more than one project folder, a file ccw rewrites in
+   place comes from the latest one (`sidecars.is_newest`: time written, then path). It is asked
+   only when the archived copy differs, so an ordinary pass pays nothing. Every version of
+   `precompact.json` is still kept. The notice lists the strangers of all of them. Measured
+   25 Dec 2026: 6 of 4,945 sessions have 2 such folders, and none holds the same file twice.
+3. `<id>.jsonl.zst` is a transcript for the two questions `sidecars.py` answers: is this side
+   folder a stray, and is this file a stranger. ccw still cannot read one. A file added to a
+   packed session's side folder after the packing is not copied until the transcript is
+   unpacked.
+Tests: `tests/test_side_folder_edges.py`.

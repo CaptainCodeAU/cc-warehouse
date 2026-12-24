@@ -855,15 +855,16 @@ def write_sidecar_notice(
     primitive (R4), and an empty notice is better evidence than a missing one
     anyway. It says "checked, clean now"; absence says nothing at all.
     """
+    path = session_dir / SIDECAR_NOTICE
+    if not scan.has_anomaly and not refused and not path.is_file():
+        return False
+    scan = sidecars.with_twins(scan)
     body: dict[str, object] = {
         "schema": 1,
         "unarchived": list(scan.unknown),
         "unknown_inside_subagents": list(scan.unknown_inside_subagents),
         "refused": sorted(refused),
     }
-    path = session_dir / SIDECAR_NOTICE
-    if not scan.has_anomaly and not refused and not path.is_file():
-        return False
     payload = json.dumps(body, sort_keys=True, indent=2).encode("utf-8") + b"\n"
     return store.write_if_changed(path, payload)
 
@@ -1298,7 +1299,20 @@ def write_prompts(session_dir: Path, data: bytes) -> bool:
     return wrote
 
 
-def write_custom_title(session_dir: Path, data: bytes) -> bool:
+def _yields_to_twin(target: Path, source: Path | None, data: bytes) -> bool:
+    """True when `target` already holds a copy and `source` is not the session's
+    newest file of that name (#10257): with a sidecar dir in 2 project dirs, each
+    pass would otherwise put its own copy over the other's, every night."""
+    if source is None:
+        return False
+    try:
+        held = target.read_bytes()
+    except OSError:
+        return False
+    return held != data and not sidecars.is_newest(source)
+
+
+def write_custom_title(session_dir: Path, data: bytes, *, source: Path | None = None) -> bool:
     """Write this session's `custom-title.json` into its archive folder.
 
     `store.write_if_changed`, same reasoning as `write_prompts`: a rename is a
@@ -1307,7 +1321,10 @@ def write_custom_title(session_dir: Path, data: bytes) -> bool:
     first. A MIRROR under the same flat name, at the session folder's own top
     level, the same layout `manifest.json`/`sidecars.json`/`prompts.jsonl`
     already use - it is one small file per session, never a subfolder.
+    `source` is the file `data` came from, for `_yields_to_twin`.
     """
+    if _yields_to_twin(session_dir / CUSTOM_TITLE_FILE, source, data):
+        return False
     wrote = store.write_if_changed(session_dir / CUSTOM_TITLE_FILE, data, check=True)
     if wrote:
         mark_dirty(session_dir)
@@ -1426,7 +1443,9 @@ def archive_project_memory(
     return MemoryCopy(written, versions, tuple(errors))
 
 
-def write_session_file(session_dir: Path, name: str, data: bytes) -> bool:
+def write_session_file(
+    session_dir: Path, name: str, data: bytes, *, source: Path | None = None
+) -> bool:
     """Copy one of `sidecars.PLAIN_FILES` into this session's archive folder.
 
     `store.write_if_changed`, the same reasoning as `write_custom_title`:
@@ -1438,10 +1457,12 @@ def write_session_file(session_dir: Path, name: str, data: bytes) -> bool:
     """
     if name not in sidecars.PLAIN_FILES:
         raise ValueError(f"{name!r} is not a plain-file sidecar")
+    if _yields_to_twin(session_dir / name, source, data):
+        return False
     return store.write_if_changed(session_dir / name, data, check=True)
 
 
-def write_precompact(session_dir: Path, data: bytes) -> bool:
+def write_precompact(session_dir: Path, data: bytes, *, source: Path | None = None) -> bool:
     """Keep one copy of `precompact.json`: the latest beside the transcript, and
     this version under `precompact-history/<sha12>.json`. Returns True when
     either was written.
@@ -1466,6 +1487,8 @@ def write_precompact(session_dir: Path, data: bytes) -> bool:
     outcome = store.write_if_absent(history / name, data)
     if outcome == "refused":
         raise ValueError(f"{PRECOMPACT_HISTORY_DIR}/{name} holds different bytes")
+    if _yields_to_twin(session_dir / PRECOMPACT_FILE, source, data):
+        return outcome == "wrote"
     latest = store.write_if_changed(session_dir / PRECOMPACT_FILE, data, check=True)
     return latest or outcome == "wrote"
 
@@ -1533,7 +1556,7 @@ def copy_session_extras(session_dir: Path, sidecar_dir: Path) -> dict[str, Sidec
     pending = sidecar_dir / PRECOMPACT_FILE
     try:
         if pending.is_file():
-            wrote = write_precompact(session_dir, pending.read_bytes())
+            wrote = write_precompact(session_dir, pending.read_bytes(), source=pending)
             out[PRECOMPACT_FILE] = SidecarCopy(written=int(wrote), unchanged=int(not wrote))
     except (OSError, ValueError) as exc:
         out[PRECOMPACT_FILE] = SidecarCopy(errors=(f"{type(exc).__name__}: {exc}",))

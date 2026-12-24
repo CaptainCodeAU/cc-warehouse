@@ -71,8 +71,11 @@ def walk_jsonl(
 
     Like the sweep, a project's `memory/` folder is pruned (`sweep.is_project_memory`,
     W-20260930-A59: nothing under it is a session, for every consumer) and reported in
-    the third element; `skip_project_memory=False` turns that off."""
-    from cc_warehouse import sweep
+    the third element; `skip_project_memory=False` turns that off.
+
+    `subagents/model-calls/` is always pruned and reported the same way, as in the
+    hook's and the sweep's walks (#10256): request-replay lines, never a sub-agent."""
+    from cc_warehouse import sidecars, sweep
     if not source_root.is_dir():
         return [], [], []
     errors: list[ItemOutcome] = []
@@ -87,12 +90,13 @@ def walk_jsonl(
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(source_root, onerror=_on_error):
         base = Path(dirpath)
-        if skip_dirs or skip_project_memory:
+        if dirnames:
             pruned = [
                 name
                 for name in dirnames
                 if name in skip_dirs
                 or (skip_project_memory and sweep.is_project_memory(source_root, base / name))
+                or (base.name == sidecars.SUBAGENTS_DIR and name == sidecars.MODEL_CALLS_DIR)
             ]
             skipped.extend(base / name for name in pruned)
             dirnames[:] = [name for name in dirnames if name not in pruned]

@@ -12,6 +12,7 @@ the store (R4).
 import json
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -314,8 +315,19 @@ def sidecar_gap(config: Config, source: Path | None = None) -> SidecarGap:
             continue
         notices += 1
         if first is None:
-            first = f"{folder.parent.name}/{folder.name}: {', '.join(named)}"
+            first = f"{folder.parent.name}/{folder.name}: {_some(named)}"
     return SidecarGap(notices, stranded, first, tuple(sorted(strangers)), config.archive_root)
+
+
+# Names shown on the sidecars line before "and N more": one a file made it
+# 1,420,185 characters long on 17 Dec 2026 (#11539).
+_NAMES_SHOWN = 5
+
+
+def _some(names: Sequence[str]) -> str:
+    more = len(names) - _NAMES_SHOWN
+    shown = ", ".join(names[:_NAMES_SHOWN])
+    return f"{shown} and {more} more" if more > 0 else shown
 
 
 def sidecar_line(gap: SidecarGap) -> str:
@@ -331,7 +343,7 @@ def sidecar_line(gap: SidecarGap) -> str:
         head += f", e.g. {gap.first}"
     line = f"{head}; {gap.stranded} sidecar dir(s) without a transcript"
     if gap.strangers:
-        line += f"; project-level: {', '.join(gap.strangers)}"
+        line += f"; project-level: {_some(gap.strangers)}"
     return line
 
 
