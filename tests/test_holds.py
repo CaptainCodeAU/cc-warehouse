@@ -1,6 +1,7 @@
 """Oracle tests: `ccw holds` says yes only to what it has just read and matched
 (#11586). A caller changes the source file after a yes, so every doubt is a no."""
 
+import json
 import os
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pytest
 from test_project_memory_skip import ENCODED, UUID_A, configure, put, session
 from test_uuidless_sessions import uuidless
 
-from cc_warehouse import store
+from cc_warehouse import holds, store
 from conftest import (
     CliResult,
     run_cli,
@@ -139,3 +140,71 @@ def test_it_writes_nothing(ccw_env: dict[str, str], root: Path) -> None:
     ask(line(source), "junk")
     after = (tree_snapshot(root), tree_snapshot(home), tree_snapshot(Path(ccw_env["CCW_ROOT"])))
     assert after == before
+
+
+# ---------------------------------------------------------------------------
+# --allow-missing-owner-lines (Gavin, cc-warehouse 4c89dd3f Q2: A)
+# ---------------------------------------------------------------------------
+
+FLAG = "--allow-missing-owner-lines"
+
+
+def owner(**more: object) -> bytes:
+    fields: dict[str, object] = {
+        "type": "session-owner", "accountUuid": "acc-1", "organizationUuid": "org-1",
+        "via": "oauth", "sessionId": UUID_A,
+    }
+    fields.update(more)
+    return json.dumps({k: v for k, v in fields.items() if v is not None}).encode() + b"\n"
+
+
+def test_a_trimmed_session_is_a_yes_only_when_asked_for(
+    ccw_env: dict[str, str], root: Path
+) -> None:
+    whole = session(UUID_A)
+    first, rest = whole.split(b"\n", 1)
+    held = first + b"\n" + owner() + rest + owner(via=None)
+    source = write_transcript(ccw_env, held, session_id=UUID_A)
+    assert run_cli(["sweep", "--quiet"]).code == 0
+    source.write_bytes(whole)
+    assert ask(line(source)).out == ""
+    result = run_cli(["holds", FLAG], stdin=line(source) + "\n")
+    assert (result.code, result.out) == (0, line(source) + "\n")
+    assert "1 of 1 held, 1 held but for session-owner lines" in result.err
+
+
+def test_the_flag_still_says_no_to_a_damaged_copy(ccw_env: dict[str, str], root: Path) -> None:
+    source = swept(ccw_env)
+    copy = archived(root, f"{UUID_A}.jsonl")
+    data = copy.read_bytes()
+    copy.write_bytes(owner() + data[:50] + b"\0" * 20 + data[70:])
+    assert run_cli(["holds", FLAG], stdin=line(source) + "\n").out == ""
+
+
+A, B = b'{"type":"user","n":1}\n', b'{"type":"assistant","n":2}\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "kept", "answer"),
+    [
+        (A + B, owner() + A + owner() + B + owner(), True),
+        (A + owner() + B, A + owner() + owner(via=None) + B, True),
+        (A + B, A + B, True),
+        (A + B, B + owner() + A, False),
+        (A + B, A + owner(), False),
+        (A, A + owner() + B, False),
+        (A + owner(), A, False),
+        (A + B, A + owner(extra="x") + B, False),
+        (A + B, A + owner(via=3) + B, False),
+        (A + B, A + owner(accountUuid=None) + B, False),
+        (A + B, A + owner(type="user") + B, False),
+        (A + B, A + b'{"type":"session-owner"\n' + B, False),
+        (A + B, A + owner()[:-2] + b', "via": "again"}\n' + B, False),
+        (A + B, A + b"\n" + B, False),
+        (A + B, A + owner() + B[:-1], False),
+    ],
+)
+def test_only_whole_known_owner_lines_may_be_missing(
+    source: bytes, kept: bytes, answer: bool
+) -> None:
+    assert holds.lacks_only_owner_lines(source, kept) is answer

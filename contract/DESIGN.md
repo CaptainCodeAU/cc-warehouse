@@ -2963,3 +2963,15 @@ between the answer and its own write.
 
 Not covered, so never a yes: a payload filed under `_not-sessions/`, and side files.
 Tests: `tests/test_holds.py`.
+
+### 2026-12-25 - `ccw holds --allow-missing-owner-lines`
+
+Ruling: Gavin, cc-warehouse 4c89dd3f Q2: A ("Yes, pack them after 14 days"). Record: #11586.
+
+claude-switcher removes `session-owner` lines from the transcripts on a machine, and the
+archive keeps them, so the strict answer was no for 1,408 of 1,410 plain main sessions over
+14 days old (3.5 GB, 25 Dec 2026). With the flag a line is also a yes when the archived copy,
+with some session-owner lines taken out and nothing else, is the source byte for byte. The
+line's shape is claude-switcher's own (4 required keys, `via` optional, all strings, no key
+twice). Any other difference is a no. The strict answer stays the default, and stderr counts
+the two kinds of yes apart.

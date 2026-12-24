@@ -2871,12 +2871,15 @@ def _archive_verify(target: Path, zone: str) -> int:
     return 1 if problems else 0
 
 
-def _run_holds() -> int:
+def _run_holds(args: Sequence[str]) -> int:
     """`ccw holds` (#11586): print back, unchanged, each `sha256 TAB path` line whose
     file and archived copy were both read just now and both match. Everything else
     is counted on stderr, and every error is named there. Exit 0 when each line got
     an answer, 1 when a file could not be read or a line was malformed, 2 when the
-    archive itself cannot answer. A caller acts on the printed lines alone."""
+    archive itself cannot answer. A caller acts on the printed lines alone.
+    `--allow-missing-owner-lines` also prints a file that lacks only session-owner
+    lines the archive has, and stderr counts those apart."""
+    yes = (holds.HELD, holds.HELD_BUT_OWNER_LINES)
     config = _load(())
     root = config.archive_root
     if root is None:
@@ -2888,9 +2891,13 @@ def _run_holds() -> int:
         return 2
     counts: dict[str, int] = {}
     try:
-        for answer in holds.answers(root, sys.stdin.read().split("\n")):
+        for answer in holds.answers(
+            root,
+            sys.stdin.read().split("\n"),
+            owner_lines_may_be_missing="--allow-missing-owner-lines" in args,
+        ):
             counts[answer.verdict] = counts.get(answer.verdict, 0) + 1
-            if answer.verdict == holds.HELD:
+            if answer.verdict in yes:
                 print(answer.line, flush=True)
             elif answer.verdict == holds.ERROR:
                 print(f"holds: {answer.why}: {answer.line}", file=sys.stderr)
@@ -2899,7 +2906,7 @@ def _run_holds() -> int:
         return 2
     rest = "".join(f", {n} {name}" for name, n in sorted(counts.items()) if name != holds.HELD)
     print(
-        f"holds: {counts.get(holds.HELD, 0)} of {sum(counts.values())} held{rest}",
+        f"holds: {sum(counts.get(kind, 0) for kind in yes)} of {sum(counts.values())} held{rest}",
         file=sys.stderr,
     )
     return 1 if counts.get(holds.ERROR) else 0
@@ -3539,7 +3546,13 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         True,
     ),
     "holds": (
-        (("(no options)", "reads each file and its archived copy in full; writes NOTHING"),),
+        (
+            ("(no options)", "reads each file and its archived copy in full; writes NOTHING"),
+            (
+                "--allow-missing-owner-lines",
+                "also yes when the file lacks only session-owner lines the archive has",
+            ),
+        ),
         False,
     ),
     "reindex": (
@@ -3781,7 +3794,7 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
     if verb == "archive":
         return _run_archive(args)
     if verb == "holds":
-        return _run_holds()
+        return _run_holds(args)
     if verb == "reindex":
         return _run_reindex(args)
     if verb == "share":

@@ -103,6 +103,13 @@ def sha256_on_drive(path: Path) -> str:
     return digest.hexdigest()
 
 
+def read_on_drive(path: Path) -> bytes:
+    """The whole file, read past this machine's file cache where it can be."""
+    with path.open("rb", buffering=0) as handle:
+        _past_cache(handle.fileno())
+        return b"".join(iter(lambda: handle.read(FILE_BLOCK_BYTES), b""))
+
+
 # The name `atomic_write`'s mkstemp gives its temp file: `.<name>.<8 chars>.tmp`,
 # 8 from tempfile's own alphabet. Owned here, beside the one writer that makes
 # such files, so nothing else re-derives the shape (R9).
