@@ -28,6 +28,31 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### Eighty-sixth handoff, 2026-12-25 (cc-warehouse-main: the sweep reads less, and packed sessions lose nothing)
+
+- **Main goal set by the principal, 2026-12-25:** the move to one server (record #11540) comes
+  first, the rest is on the side. Written in `CLAUDE.md`, "THE MAIN GOAL" (`8626200`).
+- **#13002, `98c08e3`, `84d2917`.** A changed side file is kept beside the first copy (the
+  principal, "Q1 (v2): A"). 9 of them sat in sessions already packed to `.zst`, which no walk
+  visited; the sweep now files a packed session's side files too.
+- **#8759, `46c7ea1`, `dd367ee`; #11481, `a5b492a`.** A folder is found by name before the drive
+  is asked; a filed sub-agent is read back once a week; `ccw archive --marked` settles each folder
+  once. The saving is not measured yet: the first sweep on this code had not run.
+- **#13052, `6cdde03`, `93919c1`.** Workflow journals had been stored as sessions and outranked
+  the real ones, so a manifest said "no prompts" beside a `prompts.jsonl`. 3 folders had it; all
+  were re-rendered, and a full check of the 20 sessions it could reach found 0 problems.
+- **`3dac3b1`.** The hand-started sweep ended at 6:23 PM after 9 h 20 min: 8,508 items, 1,259
+  failed. Those lines are 1,030 files packed while it ran, each with its `.zst` beside it, none
+  missing. A file packed mid-sweep is no longer a failure.
+- **`7e3b75f`.** The ccstats box stays until it is closed, has a Close button, and says how long
+  the build took in words.
+- **`28c0f21`.** `ccw holds --allow-missing-owner-lines` (the principal, "Q2: A").
+- **Installed** frozen from `84d2917` at 6:24 PM; `ccw doctor`: "capture is working".
+- **Slips:** 9 files were nearly reported as archived because their names were there; comparing
+  the bytes showed the old copies. A sweep's end time was given without counting its last part.
+- Decisions: `contract/DESIGN.md` section 15, the entries of 2026-12-25. Next: see the captain's
+  log (`engage-go handoff`).
+
 ### Eighty-fifth handoff, 2026-12-25 (job session cc-warehouse-main-ready-rows: writes are read back, and five small rows)
 
 - **#13012, `e366c35`.** The network drive kept 30,769,152 bytes of a 224,862,628-byte transcript
