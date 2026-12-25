@@ -455,6 +455,8 @@ def _archive_subagent(
         meta_path = path.parent / f"{path.stem}.meta.json"
         meta = meta_path.read_bytes() if meta_path.is_file() else None
     except OSError as exc:
+        if _packed_away(path):
+            return ItemOutcome(path.name, PACKED, "")
         return ItemOutcome(path.name, "error", f"unreadable: {exc}")
     companions = capture.subagent_companions(path)
     key = filed.key_of(data, meta, companions)
@@ -713,6 +715,18 @@ def _capture_item(config: Config, path: Path, guard: "archive.RootGuard") -> Ite
     return outcome
 
 
+# A transcript packed to `<name>.jsonl.zst` between this run's listing and its turn.
+PACKED = "skipped-packed"
+
+
+def _packed_away(path: Path) -> bool:
+    """Was this listed file packed while the run was on its way to it? The packer
+    proves the archive holds the bytes first (`ccw holds`, #11586), so this is
+    neither a loss nor a failure: 1,030 such items failed one run on 25 Dec 2026.
+    A file that is gone with no packed copy beside it stays an error (R5)."""
+    return not path.exists() and path.with_name(f"{path.name}.zst").is_file()
+
+
 def _capture_attempt(config: Config, path: Path) -> ItemOutcome:
     """One call into the shared capture routine, any raise turned into an
     `error` outcome (R10). Logs nothing; `_capture_item` does, once."""
@@ -759,6 +773,8 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
     try:
         data = path.read_bytes()
     except OSError as exc:
+        if _packed_away(path):
+            return None
         return ItemOutcome(path.name, "error", f"unreadable: {exc}")
     parsed = parser.parse_session(data)
     directory = sidecars.locate(path, parsed.session_uuid)
@@ -1642,6 +1658,9 @@ def sweep(
                 progress.at("sessions", len(wanted), index)
                 start = time.monotonic()
                 digest = _content_hash(path)
+                if digest is None and _packed_away(path):
+                    outcomes.append(ItemOutcome(path.name, PACKED, ""))
+                    continue
                 if digest is not None and digest in already_known:
                     outcomes.append(ItemOutcome(path.name, "skipped_unchanged", ""))
                     skipped += 1

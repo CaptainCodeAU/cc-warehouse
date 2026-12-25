@@ -22,6 +22,7 @@ Contract: DESIGN 4 / 12 (capture reporting); ruling (b) 2026-08-02 (`ccw verify`
 becomes archive integrity); R5/F7 (conservative branch); F6 (never silent).
 """
 
+import time
 from pathlib import Path
 
 from cc_warehouse import store
@@ -86,6 +87,16 @@ def hook(env: dict[str, str], uuid: str, data: bytes) -> int:
     return run_ccw(
         ["hook"], env, stdin=hook_payload(transcript, cwd=CWD, session_id=uuid)
     ).code
+
+
+def wait_for_render_child(env: dict[str, str]) -> None:
+    log = warehouse_root(env) / "logs" / "capture.jsonl"
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if log.exists() and '"render-done"' in log.read_text(encoding="utf-8"):
+            return
+        time.sleep(0.02)
+    raise AssertionError("the render child never finished")
 
 
 def stored_objects(env: dict[str, str]) -> int:
@@ -267,6 +278,10 @@ def test_verify_fails_when_an_archived_session_is_damaged(
     assert hook(ccw_env, UUID_A, session(UUID_A)) == 0
     assert run_ccw(["build", "--rebuild"], ccw_env).code == 0
 
+    # The hook's detached render child may still hold the good bytes; finishing
+    # after the damage, it puts them back (they are larger) and verify is right to
+    # report nothing. Seen once on a busy machine, 25 Dec 2026.
+    wait_for_render_child(ccw_env)
     jsonl_path = sorted(target.rglob("*.jsonl"))[0]
     store.atomic_write(jsonl_path, b'{"type":"user","message":{"role":"user","content":"X"}}\n')
     assert run_ccw(["verify"], ccw_env).code != 0

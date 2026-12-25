@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A sweep no longer reports a transcript as failed when another tool packed it (`.jsonl.zst`) after the sweep had listed it.
+
 A workflow run's `journal.jsonl` is now kept in its session's own folder, under `workflows/<run>/`. It was captured as a session of its own, in a project named after the run. Those older `wf_` folders stay as they are.
 
 A file with no dates of its own, such as a workflow journal that carries a session's id, no longer counts as that session's newest version. Such a session had dropped out of nightly page updates and search.
