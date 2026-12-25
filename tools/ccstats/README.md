@@ -201,23 +201,23 @@ produced. It exists because a scheduled job leaves no trace on screen and a heal
 leaves an empty log, so without it "ran fine" and "never fired" look identical.
 `--no-notify` turns it off.
 
-Three buttons, because `display dialog` accepts no more than three:
+The buttons:
 
 | Button | Does |
 |---|---|
 | `Open page` (default) | Hands the page to the browser (`open <page>`) |
 | `Show page folder` | Opens the stats folder in Finder with the page selected (`open -R <page>`) |
 | `Show script` | Opens `tools/ccstats/` in Finder with `refresh.py` selected |
+| `Close` (or Esc) | Closes the box and does nothing else |
 
-A run that wrote no page drops the two page buttons and offers `Dismiss`, so the box can
-never hand out a button that opens nothing. That ceiling is also why there is no separate
-Dismiss on a successful run: every button closes the box.
+A run that wrote no page drops the two page buttons, so the box can never hand out a
+button that opens nothing. `result_box.js` draws it; `osascript -l JavaScript result_box.js
+'<json>' out.png` draws it to a picture without showing it.
 
-**A box rather than a notification banner is a deliberate trade, made 2026-09-04.** A
-dialog is modal and transient, so a scheduled run nobody is sitting in front of goes
-unseen, where a banner would have waited in Notification Centre. It closes itself after
-`DIALOG_TIMEOUT_SECONDS` (300) so an unattended run never parks a process waiting for a
-click. Everything here fails quietly: a dialog that cannot appear, a button whose `open`
+**A box rather than a notification banner is a deliberate trade, made 2026-09-04.** Since
+2026-12-25 it stays until it is closed, by the operator's word. It runs in a process of
+its own, so the job never waits for a click, and a new box closes the one before it.
+Everything here fails quietly: a dialog that cannot appear, a button whose `open`
 fails, a missing binary - each writes one line to the log and the run carries on with its
 real exit status.
 

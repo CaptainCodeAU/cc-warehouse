@@ -31,11 +31,13 @@ page, then shows a box on screen with three buttons.
 | `Open page` (the default) | Opens the dashboard in your browser |
 | `Show page folder` | Opens Finder at the stats folder, page selected |
 | `Show script` | Opens Finder at this folder, `refresh.py` selected |
+| `Close` (or the Esc key) | Closes the box and does nothing else |
 
-Three buttons is Apple's hard limit for a dialog, which is why there is no
-separate Dismiss: any button closes the box. Left alone it closes itself after
-5 minutes. If the run failed there is no page to open, so the buttons become
-`Show script` and `Dismiss`.
+The box stays until you press a button; it has no timer. The next day's box closes
+it if it is still open. The job itself does not wait for it. If the run failed there is
+no page to open, so the buttons are `Close` and `Show script`.
+
+"The run took" is how long the whole rebuild took, scan included.
 
 ## Run it right now
 
@@ -207,8 +209,7 @@ uv run python3 tools/ccstats/review.py --new --record
 ```
 
 The daily job runs `review.py --new` and lists anything new in its box. It NEVER
-runs `--record`: the box closes itself after five minutes, so a run you did not
-watch must not be able to acknowledge a warning for you.
+runs `--record`: showing you a list is not you ruling on it.
 
 **Watch out for short patterns.** Matching is plain substring, so `edge` also
 matches `knowledge`, and `bp` would match `webpack`. Harmless today, worth knowing.

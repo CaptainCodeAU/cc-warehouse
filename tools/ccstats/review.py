@@ -29,10 +29,9 @@ and `--projects` restores the folder detail. Nothing is hidden that cannot be
 asked for.
 
 `--new` IS READ-ONLY, AND THAT SEPARATION IS THE POINT. `refresh.py` runs it on
-the daily schedule and puts anything it names into the completion dialog. That
-dialog closes itself after 300 seconds and the job's log is empty on a healthy
-run, so an unattended run is very likely to go unseen. A check that RECORDED
-what it reported would let the run nobody watched consume the warning, and it
+the daily schedule and puts anything it names into the completion box, and the job's
+log is empty on a healthy run, so an unattended run may go unread. A check that
+RECORDED what it reported would let the run nobody read consume the warning, and it
 would never appear again. Acknowledging is therefore only ever an explicit human
 act, and the better fix is not to acknowledge at all: put the project in `keep`
 or `exclude` and it leaves this report by itself.

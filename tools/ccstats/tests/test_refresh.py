@@ -9,6 +9,8 @@ look like when one of them fails, and what the completion dialog says and does.
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,12 +26,11 @@ import refresh  # noqa: E402
 
 PAGE = "/Users/x/.cc-warehouse/stats/claude-code-dashboard-live.html"
 PAGE_LINE = f"{PAGE}  (1,714,214 bytes, 10,148 sessions, full range)"
-GAVE_UP = "gave up:true"
 
 
 def pressed(button: str) -> str:
-    """`osascript` stdout for a run where someone clicked `button`."""
-    return f"button returned:{button}, gave up:false"
+    """The box's stdout when someone clicked `button`."""
+    return f"{button}\n"
 
 
 class FakeProc:
@@ -39,10 +40,22 @@ class FakeProc:
         self.stderr = stderr
 
 
+class BoxRunInPlace:
+    """Stands in for the detached process: runs its command line here, to the end."""
+
+    def __init__(self, cmd: list[str], **kwargs: Any) -> None:
+        assert kwargs["start_new_session"] is True, "launchd would end the box with the job"
+        assert cmd[:2] == [sys.executable, str(refresh.ME)]
+        self.returncode = refresh.main(cmd[2:])
+
+    def communicate(self, timeout: float) -> tuple[str, str]:
+        return "", ""
+
+
 def key_of(cmd: list[str]) -> str:
     """What a recorded command line is keyed by: a helper binary, or a child script."""
     name = Path(cmd[0]).name
-    if name in {"osascript", "open"}:
+    if name in {"osascript", "open", "pkill"}:
         return name
     return Path(cmd[1]).name
 
@@ -55,12 +68,13 @@ def install(
     `outcomes` is keyed the same way `key_of` keys; anything not named exits 0.
     `dashboard.py` defaults to a realistic success line so the page path this
     script reads back from it is exercised rather than stubbed away, and the
-    dialog defaults to timing out, so a test that says nothing about buttons
-    triggers no follow-up action.
+    box defaults to Close, so a test that says nothing about buttons triggers no
+    follow-up action. The box's own process is run in place, through the same faked
+    `subprocess.run`, so what it does is recorded too.
     """
     table = {
         "dashboard.py": FakeProc(0, stdout=PAGE_LINE),
-        "osascript": FakeProc(0, stdout=GAVE_UP),
+        "osascript": FakeProc(0, stdout=pressed(refresh.CLOSE)),
     }
     table.update(outcomes or {})
     calls: list[list[str]] = []
@@ -70,6 +84,7 @@ def install(
         return table.get(key_of(cmd), FakeProc(0))
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", BoxRunInPlace)
     return calls
 
 
@@ -78,10 +93,10 @@ def ran(calls: list[list[str]]) -> list[str]:
 
 
 def dialog(calls: list[list[str]]) -> str:
-    """The AppleScript of the one dialog shown."""
+    """What the one box shown was given: its title, text and buttons."""
     shown = [c for c in calls if key_of(c) == "osascript"]
     assert len(shown) == 1, f"expected exactly one dialog, got {len(shown)}"
-    return shown[0][2]
+    return shown[0][4]
 
 
 def opened(calls: list[list[str]]) -> list[list[str]]:
@@ -201,7 +216,8 @@ def test_page_path_is_none_when_absent() -> None:
 def test_completion_shows_one_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = install(monkeypatch)
     assert refresh.main(["--quiet"]) == 0
-    assert ran(calls) == ["collect.py", "dashboard.py", "export.py", "review.py", "osascript"]
+    children = ["collect.py", "dashboard.py", "export.py", "review.py"]
+    assert ran(calls) == [*children, "pkill", "osascript"]
 
 
 def test_dialog_names_the_program_and_the_page_in_full(
@@ -211,21 +227,20 @@ def test_dialog_names_the_program_and_the_page_in_full(
     calls = install(monkeypatch)
     refresh.main(["--quiet"])
     text = dialog(calls)
-    assert str(refresh.ME) in text
+    assert refresh._from_home(str(refresh.ME)) in text
     assert PAGE in text
     assert "rebuilt" in text
 
 
-def test_dialog_offers_three_buttons_on_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Three is AppleScript's ceiling, so all three must earn their place."""
+def test_the_box_offers_every_button_and_close(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = install(monkeypatch)
     refresh.main(["--quiet"])
-    text = dialog(calls)
-    for label in (refresh.SHOW_SCRIPT, refresh.SHOW_FOLDER, refresh.OPEN_PAGE):
-        assert f'"{label}"' in text
-    assert f'default button "{refresh.OPEN_PAGE}"' in text
+    assert json.loads(dialog(calls))["buttons"] == [
+        refresh.OPEN_PAGE,
+        refresh.SHOW_FOLDER,
+        refresh.SHOW_SCRIPT,
+        "Close",
+    ]
 
 
 def test_dialog_hides_the_page_buttons_when_there_is_no_page(
@@ -238,14 +253,59 @@ def test_dialog_hides_the_page_buttons_when_there_is_no_page(
     assert refresh.OPEN_PAGE not in text
     assert refresh.SHOW_FOLDER not in text
     assert f'"{refresh.SHOW_SCRIPT}"' in text
-    assert f'"{refresh.DISMISS}"' in text
+    assert f'"{refresh.CLOSE}"' in text
 
 
-def test_dialog_always_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Modal plus unattended equals a process parked for days without this."""
+def test_the_box_never_closes_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operator's ask, 2026-12-25: it stays until it is closed."""
     calls = install(monkeypatch)
     refresh.main(["--quiet"])
-    assert f"giving up after {refresh.DIALOG_TIMEOUT_SECONDS}" in dialog(calls)
+    assert "giving up" not in dialog(calls)
+    code = refresh.BOX.read_text().split("ObjC", 1)[1]
+    assert not re.search(r"timer|abortModal|stopModal", code)
+
+
+def test_the_job_ends_while_the_box_stays_open(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """launchd starts no second run while the first still goes, so a job that waited
+    for a click would skip the next day's rebuild."""
+    install(monkeypatch)
+
+    class StillOpen:
+        def __init__(self, *_: Any, **__: Any) -> None: ...
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            raise subprocess.TimeoutExpired("box", timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", StillOpen)
+    assert refresh.main(["--quiet"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_a_new_box_closes_only_the_box_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = install(monkeypatch)
+    refresh.main(["--quiet"])
+    pattern = next(c for c in calls if key_of(c) == "pkill")[-1]
+    assert re.search(pattern, f"/usr/bin/osascript -l JavaScript {refresh.BOX} {{}}")
+    assert not re.search(pattern, f"vim {refresh.BOX}")
+    assert not re.search(pattern, "/usr/bin/osascript -e beep")
+
+
+def test_a_box_closed_by_a_newer_one_is_not_a_fault(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install(monkeypatch, {"osascript": FakeProc(-15)})
+    assert refresh.main(["--quiet"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [(3.4, "3 s"), (59.7, "1 min"), (720, "12 min"), (3599, "1 h 0 min"), (5919, "1 h 39 min")],
+)
+def test_the_time_is_in_hours_and_minutes(seconds: float, words: str) -> None:
+    assert refresh._plain_duration(seconds) == words
 
 
 def test_dialog_uses_absolute_osascript(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -254,7 +314,7 @@ def test_dialog_uses_absolute_osascript(monkeypatch: pytest.MonkeyPatch) -> None
     refresh.main(["--quiet"])
     shown = next(c for c in calls if key_of(c) == "osascript")
     assert shown[0] == "/usr/bin/osascript"
-    assert shown[1] == "-e"
+    assert shown[1:4] == ["-l", "JavaScript", str(refresh.BOX)]
 
 
 def test_dialog_says_failed_when_the_page_was_not_written(
@@ -309,22 +369,10 @@ def test_show_script_button_reveals_this_script(
     assert opened(calls) == [["-R", str(refresh.ME)]]
 
 
-def test_timing_out_opens_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = install(monkeypatch)  # default stdout is `gave up:true`
+def test_close_opens_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = install(monkeypatch, {"osascript": FakeProc(0, pressed(refresh.CLOSE))})
     refresh.main(["--quiet"])
     assert opened(calls) == []
-
-
-def test_dismiss_opens_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = install(monkeypatch, {"osascript": FakeProc(0, pressed(refresh.DISMISS))})
-    refresh.main(["--quiet"])
-    assert opened(calls) == []
-
-
-def test_button_parsing() -> None:
-    assert refresh._button_pressed(pressed("Open page")) == "Open page"
-    assert refresh._button_pressed(GAVE_UP) is None
-    assert refresh._button_pressed("") is None
 
 
 def test_a_failed_open_cannot_fail_the_job(
@@ -369,13 +417,6 @@ def test_dialog_surviving_a_missing_binary(
     monkeypatch.setattr(subprocess, "run", boom)
     assert refresh.main([]) == 0
     assert "dialog not shown" in capsys.readouterr().out
-
-
-def test_applescript_escapes_quotes_backslashes_and_newlines() -> None:
-    """A path with a quote in it must not break out of the string literal."""
-    assert refresh._applescript_string('a "b" \\ c') == '"a \\"b\\" \\\\ c"'
-    # A literal newline cannot live inside an AppleScript string.
-    assert refresh._applescript_string("one\ntwo") == '"one\\ntwo"'
 
 
 def test_a_dialog_that_never_appeared_breaks_the_quiet_convention(
@@ -453,7 +494,7 @@ def test_an_export_failure_is_not_called_stale(monkeypatch: pytest.MonkeyPatch) 
     at the collector for a fault that is not there."""
     calls = install(monkeypatch, {"export.py": FakeProc(1)})
     refresh.main(["--quiet"])
-    shown = next(c for c in calls if key_of(c) == "osascript")[2]
+    shown = next(c for c in calls if key_of(c) == "osascript")[4]
     assert "STALE" not in shown
     assert "EXPORT" in shown
 
@@ -471,7 +512,7 @@ def test_a_run_where_two_children_fail_names_both(
         {"collect.py": FakeProc(2), "export.py": FakeProc(1)},
     )
     assert refresh.main(["--quiet"]) == 1
-    shown = next(c for c in calls if key_of(c) == "osascript")[2]
+    shown = next(c for c in calls if key_of(c) == "osascript")[4]
     assert "STALE" in shown
     assert "EXPORT FAILED" in shown
 
@@ -480,7 +521,7 @@ def test_a_clean_run_names_no_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     """The control case: the fault list must be empty when nothing failed."""
     calls = install(monkeypatch)
     refresh.main(["--quiet"])
-    shown = next(c for c in calls if key_of(c) == "osascript")[2]
+    shown = next(c for c in calls if key_of(c) == "osascript")[4]
     assert "rebuilt" in shown
     assert "FAILED" not in shown
     assert "STALE" not in shown
@@ -517,7 +558,7 @@ def test_a_reshaped_export_line_is_not_guessed_at(monkeypatch: pytest.MonkeyPatc
 
 def test_review_runs_without_record(monkeypatch: pytest.MonkeyPatch) -> None:
     """THE ONE THAT MATTERS. `--record` here would let a 13:00 run whose box
-    timed out unread acknowledge the warning on the operator's behalf."""
+    nobody read acknowledge the warning on the operator's behalf."""
     calls = install(monkeypatch)
     refresh.main(["--quiet", "--no-notify"])
     rev = next(c for c in calls if key_of(c) == "review.py")
@@ -528,25 +569,29 @@ def test_review_runs_without_record(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_new_unreviewed_project_reaches_the_dialog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = install(
-        monkeypatch, {"review.py": FakeProc(0, stdout="   42  CaptainCodeAU-something-new")}
-    )
+    line = " 1042 since /  1042 all   CaptainCodeAU-something-new"
+    calls = install(monkeypatch, {"review.py": FakeProc(0, stdout=line)})
     refresh.main(["--quiet"])
     text = dialog(calls)
-    assert "CaptainCodeAU-something-new" in text
+    assert "1,042 sessions: CaptainCodeAU-something-new" in text
+    assert "not sorted yet: 1" in text
+
+
+def test_a_stale_filter_is_not_counted_as_a_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    line = "matches nothing: `x` in `keep`"
+    calls = install(monkeypatch, {"review.py": FakeProc(0, stdout=line)})
+    refresh.main(["--quiet"])
+    text = dialog(calls)
+    assert "Filters that need a look: 1" in text
+    assert "not sorted yet" not in text
 
 
 def test_nothing_unreviewed_adds_no_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Silence is the healthy state. A warning printed every day is wallpaper.
-
-    Asserts on `REVIEW_HEADING` itself, not on a paraphrase of it. The first
-    version looked for "never ruled on", which is not a substring of "Projects
-    neither list has ruled on:" - so it passed whether or not the line was
-    there, and would have gone on passing if the line were never removed.
-    """
+    """Silence is the healthy state. A warning printed every day is wallpaper."""
     calls = install(monkeypatch, {"review.py": FakeProc(0, stdout="")})
     refresh.main(["--quiet"])
-    assert refresh.REVIEW_HEADING not in dialog(calls)
+    assert "sorted" not in dialog(calls)
+    assert "whole list" not in dialog(calls)
 
 
 def test_a_dead_review_check_does_not_look_like_a_clean_one(
@@ -561,7 +606,7 @@ def test_a_dead_review_check_does_not_look_like_a_clean_one(
 
 
 def test_a_long_unreviewed_list_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`display dialog` has no scrollbar. A first run against an empty baseline
+    """The box has no scrollbar. A first run against an empty baseline
     can name a hundred projects."""
     many = "\n".join(f"    0 since /    1 all   project-{i}" for i in range(40))
     calls = install(monkeypatch, {"review.py": FakeProc(0, stdout=many)})

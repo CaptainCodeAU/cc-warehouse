@@ -18,9 +18,8 @@ This script is those four calls plus a log line and a macOS dialog box, so
 
 THE REVIEW CHECK IS ADVISORY, unlike the other three. It cannot fail the run: a
 backlog report that takes down the job it advises on is worse than no report.
-It also runs WITHOUT `--record`, which is the whole design - this dialog closes
-itself after five minutes and the healthy log is empty, so a run nobody watched
-must not be able to acknowledge a warning on the operator's behalf.
+It also runs WITHOUT `--record`, which is the whole design: showing a list is not
+the operator ruling on it, so this job must never acknowledge one on his behalf.
 
 THE PAGE IS FOR A PERSON; THE TWO JSON FILES ARE FOR A PROGRAM. `dashboard.py`
 writes its own payload out beside the page (the SAME string it embeds, so a
@@ -49,20 +48,20 @@ naming the program that ran and the full path of the page it wrote, with
 buttons that open the page, reveal the page's folder, or reveal this script.
 `--no-notify` turns it off for a hand run.
 
-THREE BUTTONS IS AN APPLESCRIPT CEILING, not a choice. `display dialog` accepts
-no more, which is why there is no separate Dismiss button on a successful run:
-any button closes the box, and an unattended one closes itself.
+IT STAYS UNTIL IT IS CLOSED (operator, 2026-12-25), and it has a Close button.
+Until then it closed itself after five minutes, and had no Close because
+AppleScript's `display dialog` allows three buttons at most. `result_box.js`, beside
+this file, draws the box with the system's own alert, which has no such limit.
+
+THE JOB NEVER WAITS FOR IT. launchd starts no second run while the first is still
+going, so a job that waited for a click would skip the next day's rebuild. The box
+runs in a process of its own (`--box`) and the job ends straight away. A new box
+closes the one before it, so they never pile up.
 
 A BOX, NOT A BANNER, by the operator's explicit choice (2026-09-04): a banner
 was built first and rejected in favour of something with a button to press. The
-cost of that choice is stated rather than hidden - a dialog is modal and
-transient, so a run nobody is sitting in front of goes unseen, where a banner
-would have waited in Notification Centre.
-
-IT MUST NEVER BLOCK FOREVER. A modal dialog holds this process open until
-someone clicks, which for an unattended 13:00 job could be days. `giving up
-after` caps that at DIALOG_TIMEOUT_SECONDS, after which the box closes itself
-and the run finishes normally.
+box now waits on screen until it is closed, so a run nobody sat in front of is
+still seen.
 
 THE PAGE PATH IS READ BACK FROM THE CHILD, not recomputed here. `dashboard.py`
 prints the absolute path it actually wrote; parsing that line means the banner
@@ -85,6 +84,8 @@ is in CHEATSHEET.md, beside this file.
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 import time
@@ -98,30 +99,24 @@ FLAGS = {"--quiet", "--skip-collect", "--no-notify", "-h", "--help"}
 USAGE = "uv run python3 tools/ccstats/refresh.py [--quiet] [--skip-collect] [--no-notify]"
 
 PAGE_NAME = "claude-code-dashboard-live.html"
-# Neutral, because `review.py --new` reports two KINDS of finding: projects
-# neither list has ruled on, and patterns that have stopped matching anything.
-# A pattern is not a project, and the first heading said it was.
-REVIEW_HEADING = "Needs a look (review.py --new):"
-# How many of them the box will name. A first run against an empty baseline can
-# have a hundred, and `display dialog` has no scrollbar - a box taller than the
-# screen is worse than a short one that says where the rest are.
-REVIEW_MAX_LINES = 12
+# How many unsorted projects the box names: the box cannot scroll, and there can be
+# hundreds of them.
+REVIEW_MAX_LINES = 5
+# `review.py --new`: "<n> since / <n> all   <project>", or a pattern gone stale.
+REVIEW_ROW = re.compile(r"\s*(\d+) since /\s*(\d+) all\s+(.+)")
 DATA_NAME = "dashboard-data.json"
 FACTS_NAME = "stats-facts.json"
 OSASCRIPT = "/usr/bin/osascript"
 OPEN = "/usr/bin/open"
+PKILL = "/usr/bin/pkill"
 
-# How long the box waits before closing itself. Long enough to notice, short
-# enough that an unattended run does not leave a process parked for days.
-DIALOG_TIMEOUT_SECONDS = 300
-
-# AppleScript's `display dialog` accepts AT MOST THREE buttons. That hard cap,
-# not a design preference, is why there is no separate Dismiss: every button
-# closes the box, and an unattended box closes itself on the timeout anyway.
+BOX = HERE / "result_box.js"
+# Long enough to see a box that could not open; the job then ends without it.
+BOX_START_SECONDS = 3
 OPEN_PAGE = "Open page"
 SHOW_FOLDER = "Show page folder"
 SHOW_SCRIPT = "Show script"
-DISMISS = "Dismiss"
+CLOSE = "Close"
 
 
 def _run(script: str, args: list[str], log: list[str]) -> tuple[bool, str]:
@@ -168,69 +163,119 @@ def page_path(dashboard_stdout: str) -> str | None:
 
 
 
-def _applescript_string(value: str) -> str:
-    """`value` as an AppleScript string literal.
+def _plain_duration(seconds: float) -> str:
+    """5919 seconds as "1 h 39 min": a bare count of seconds says nothing."""
+    whole = round(seconds)
+    if whole < 60:
+        return f"{whole} s"
+    minutes = round(whole / 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
 
-    Backslash first, or the escapes introduced below would be escaped again.
-    Real newlines become `\\n` because an AppleScript literal cannot carry one,
-    and this dialog is deliberately multi-line: a full path is unreadable when
-    it is wrapped into a paragraph with other text.
-    """
-    out = value.replace("\\", "\\\\").replace('"', '\\"')
-    out = out.replace("\n", "\\n")
-    return '"' + out + '"'
+
+def _from_home(path: str) -> str:
+    """The path as the box shows it, from `~`."""
+    home = f"{Path.home()}/"
+    return f"~/{path[len(home):]}" if path.startswith(home) else path
+
+
+def _review_lines(review_stdout: str) -> list[str]:
+    """`review.py --new`'s findings in the box's words; nothing when there are none."""
+    projects: list[str] = []
+    others: list[str] = []
+    for line in review_stdout.strip().splitlines():
+        row = REVIEW_ROW.fullmatch(line)
+        if row:
+            projects.append(f"{int(row[1]):,} sessions: {row[3]}")
+        else:
+            others.append(line.strip())
+    lines: list[str] = []
+    if projects:
+        named = projects[:REVIEW_MAX_LINES]
+        lines += [
+            "",
+            f"Projects you have not sorted yet: {len(projects)}",
+            "They count in the numbers until you leave them out.",
+            *named,
+        ]
+        if len(projects) > len(named):
+            lines.append(f"and {len(projects) - len(named)} more")
+    if others:
+        lines += ["", f"Filters that need a look: {len(others)}", *others[:REVIEW_MAX_LINES]]
+    if lines:
+        lines.append("The whole list: review.py --new, in the same folder as the script.")
+    return lines
 
 
 def notify(title: str, message: str, page: str | None, log: list[str]) -> bool:
-    """Open one dialog box reporting the run, and act on the button. Never raises.
+    """Start the box in a process of its own. True when it opened. Never raises.
 
-    True when the box actually appeared. The caller needs that answer because
-    the whole point of the box is to be the only visible sign a scheduled job
-    ran; a box that silently failed to appear looks exactly like a job that
-    never fired, and under `--quiet` the log line saying so would never be
-    printed. It is deliberately NOT part of the exit status: a notifier that can
-    take down the job it reports on is worse than no notifier.
+    The caller needs the answer because a box that silently failed to appear looks
+    exactly like a job that never fired. It is deliberately NOT part of the exit
+    status: a notifier that can take down the job it reports on is worse than none.
 
-    Every failure here is logged and swallowed. Every binary is called by
-    absolute path because launchd's PATH is near-empty.
-
-    The two page buttons are offered only when a page was actually written, so
-    the box can never hand out a button that opens nothing.
+    The page buttons are offered only when a page was actually written, so the box
+    can never hand out a button that opens nothing.
     """
-    if page:
-        buttons = [SHOW_SCRIPT, SHOW_FOLDER, OPEN_PAGE]
-    else:
-        buttons = [SHOW_SCRIPT, DISMISS]
-    button_list = ", ".join(_applescript_string(b) for b in buttons)
-    script = (
-        f"display dialog {_applescript_string(message)} "
-        f"with title {_applescript_string(title)} "
-        f"buttons {{{button_list}}} "
-        f"default button {_applescript_string(buttons[-1])} "
-        f"with icon {'note' if page else 'caution'} "
-        f"giving up after {DIALOG_TIMEOUT_SECONDS}"
-    )
+    spec = {
+        "title": title,
+        "text": message,
+        "buttons": [OPEN_PAGE, SHOW_FOLDER, SHOW_SCRIPT, CLOSE] if page else [CLOSE, SHOW_SCRIPT],
+        "ok": page is not None,
+        "page": page,
+    }
     try:
-        proc = subprocess.run(
-            [OSASCRIPT, "-e", script], capture_output=True, text=True, check=False
+        # A new session, so launchd does not end the box together with the job.
+        box = subprocess.Popen(
+            [sys.executable, str(ME), "--box", json.dumps(spec)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
         )
     except OSError as exc:
         log.append(f"  ! dialog not shown: {exc}")
         return False
-    if proc.returncode != 0:
-        log.append(f"  ! dialog not shown: osascript exited {proc.returncode}")
-        for line in proc.stderr.splitlines():
-            log.append(f"  ! {line}")
-        return False
+    try:
+        out, _ = box.communicate(timeout=BOX_START_SECONDS)
+    except subprocess.TimeoutExpired:
+        return True  # still open, and it stays open after this job ends
+    log.extend(out.splitlines())
+    return box.returncode == 0
 
-    pressed = _button_pressed(proc.stdout)
-    log.append(f"  dialog: {pressed or 'closed itself'}")
-    _act_on(pressed, page, log)
-    return True
+
+def show_box(spec: dict[str, object]) -> int:
+    """The box's own process: close the box before it, show this one, do as it says."""
+    log: list[str] = []
+    shown = False
+    try:
+        subprocess.run(
+            [PKILL, "-f", f"^{OSASCRIPT} .*{re.escape(str(BOX))}"], capture_output=True, check=False
+        )
+        proc = subprocess.run(
+            [OSASCRIPT, "-l", "JavaScript", str(BOX), json.dumps(spec)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode > 0:
+            log.append(f"  ! dialog not shown: osascript exited {proc.returncode}")
+            log += [f"  ! {line}" for line in proc.stderr.splitlines()]
+        else:  # below zero: a newer box closed this one
+            shown = True
+            page = spec.get("page")
+            _act_on(proc.stdout.strip(), page if isinstance(page, str) else None, log)
+    except OSError as exc:
+        log.append(f"  ! dialog not shown: {exc}")
+    if log:
+        print("\n".join(log))
+    return 0 if shown else 1
 
 
 def _act_on(pressed: str | None, page: str | None, log: list[str]) -> None:
-    """Do what the pressed button says. Unknown, absent or Dismiss does nothing.
+    """Do what the pressed button says. Unknown, absent or Close does nothing.
 
     `open -R` rather than `open` for the two "show me where it lives" buttons:
     it opens the enclosing folder AND selects the file inside it, which is what
@@ -257,22 +302,9 @@ def _open(args: list[str], log: list[str]) -> None:
             log.append(f"  ! {line}")
 
 
-def _button_pressed(osascript_stdout: str) -> str | None:
-    """The button name out of `button returned:X, gave up:false`.
-
-    None when the box closed itself on the timeout, which is not a failure and
-    must not read as one.
-    """
-    text = osascript_stdout.strip()
-    marker = "button returned:"
-    if marker not in text:
-        return None
-    after = text.split(marker, 1)[1]
-    name = after.split(", gave up:", 1)[0].strip()
-    return name or None
-
-
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "--box":
+        return show_box(json.loads(argv[1]))
     unknown = [a for a in argv if a not in FLAGS]
     if unknown:
         print(f"error: unknown argument(s): {unknown!r}", file=sys.stderr)
@@ -333,7 +365,7 @@ def main(argv: list[str]) -> int:
     ok = built and exported and not scan_failed
 
     if want_notify:
-        elapsed = f"{time.monotonic() - started:.0f}s"
+        elapsed = _plain_duration(time.monotonic() - started)
         # Every failure NAMED, not just the worst one. An if/elif ladder
         # ordered by severity silently drops the others: the first version of
         # this said "STALE" for a run where the scan AND the export had both
@@ -350,19 +382,19 @@ def main(argv: list[str]) -> int:
         if not exported:
             faults.append("EXPORT FAILED")
         what = ", ".join(faults) if faults else "rebuilt"
-        title = f"ccstats dashboard {what} ({elapsed})"
-        # Program then artefacts, each on its own line and each in full: the box
-        # is often the only place any of these paths is ever seen.
+        title = f"ccstats dashboard {what}"
         lines = [
-            "Program that ran:",
-            str(ME),
+            f"The run took {elapsed}.",
             "",
-            "Page written:",
-            page or "none - no page was written",
+            "Page:",
+            _from_home(page) if page else "none - no page was written",
             "",
-            "Data written:",
-            data or "none - no payload file was written",
-            card or "none - no facts card was written",
+            "Data files:",
+            _from_home(data) if data else "none - no payload file was written",
+            _from_home(card) if card else "none - no facts card was written",
+            "",
+            "Script:",
+            _from_home(str(ME)),
         ]
         if scan_failed:
             lines += ["", "The scan failed, so the data was not refreshed."]
@@ -379,15 +411,7 @@ def main(argv: list[str]) -> int:
             # byte-identical to "nothing to review" - and silence is exactly
             # what this feature declares to MEAN "nothing to review".
             lines += ["", "review.py failed; the unreviewed-project check did not run."]
-        if unreviewed:
-            # Named, because the operator rules on these by reading the folder
-            # name and a count alone would be useless. Capped, because the box
-            # cannot scroll.
-            shown = unreviewed.splitlines()
-            more = len(shown) - REVIEW_MAX_LINES
-            lines += ["", REVIEW_HEADING, *shown[:REVIEW_MAX_LINES]]
-            if more > 0:
-                lines += [f"...and {more} more finding(s) - run review.py to see them all."]
+        lines += _review_lines(unreviewed)
         shown = notify(title, "\n".join(lines), page, log)
 
     # A dialog that failed to appear breaks the quiet convention on purpose.

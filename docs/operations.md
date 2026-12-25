@@ -123,15 +123,13 @@ Notes:
   that announces itself**: every completion opens a macOS dialog box naming the program
   that ran and the full path of the page it wrote, because a `launchd` job leaves no trace
   on screen and this one's healthy log is deliberately empty, so the box is the only way to
-  tell "ran fine" from "never fired". It carries three buttons (AppleScript's ceiling):
-  `Show script`, `Show page folder`, `Open page`; a run that wrote no page drops the two
-  page buttons and offers `Dismiss` instead. A box rather than a notification banner was
-  the operator's explicit call on 2026-09-04, and the cost is real: a dialog is modal and
-  transient, so a run nobody is in front of goes unseen where a banner would have waited in
-  Notification Centre. It closes itself after 300 seconds so an unattended run never parks
-  a process waiting for a click, and a dialog that cannot appear only writes a line to the
-  log rather than failing the job. `--no-notify` suppresses it for a hand run. Measured runtime 2026-09-04 on a
-  10,148 session corpus: 12 seconds. Measured again 2026-12-18 on 46,118 sessions, most read over the network share: 4,277 seconds (about 71 minutes) in `collect.py` alone, on a heavily loaded Mac. The box's "Needs a look" list is `review.py --new`: every project in neither `keep` nor `exclude`, shown again every day until it is ruled on. The interactive `/dashboard` command still exists for
+  tell "ran fine" from "never fired". It carries `Open page`,
+  `Show page folder`, `Show script` and `Close`; a run that wrote no page drops the two page
+  buttons. A box rather than a notification banner was the operator's explicit call on
+  2026-09-04. It stays until it is closed (his word, 2026-12-25): it runs in a process of its
+  own, so the job never waits for a click, and the next day's box closes it. A box that cannot
+  appear only writes a line to the log rather than failing the job. `--no-notify` suppresses it for a hand run. Measured runtime 2026-09-04 on a
+  10,148 session corpus: 12 seconds. Measured again 2026-12-18 on 46,118 sessions, most read over the network share: 4,277 seconds (about 71 minutes) in `collect.py` alone, on a heavily loaded Mac. The box's "Projects you have not sorted yet" list is `review.py --new`: every project in neither `keep` nor `exclude`, shown again every day until it is ruled on. The interactive `/dashboard` command still exists for
   editing the exclude list and for serving the page over loopback; the scheduled job
   replaces only the rebuild half of it.
 - To run any of these manually right now: `launchctl kickstart -p gui/$(id -u)/<label>`.
