@@ -586,6 +586,8 @@ but had never made it here at all). Nothing was lost; the detail lives at:
   place, including schedules, exact commands and log locations - added because a
   2026-09-01 session had to re-discover all three from scratch by reading plists
   one at a time, which is exactly the gap `docs/operations.md` exists to close.
+  **THE TIMES ABOVE ARE STALE, corrected 2026-12-25:** repair runs daily at 15:30 and the
+  sweep at 02:00; `docs/operations.md` holds the current schedule.
 - **Ticket 33 DONE 2026-09-01**: `hidden` used to follow the summary-candidate
   signal directly, so a session started by a slash command and then run
   autonomously (no further typed user text, so no summary candidate) was hidden

@@ -29,7 +29,7 @@ names each job's log as its `stdout path`.
 |---|---|---|---|
 | `com.captaincodeau.ccw-sweep` | daily 02:00 (was 12:30 until 2026-09-30); no scheduled wake, so on a sleeping Mac it runs at the first wake after 02:00 | `ccw sweep --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-sweep.log` |
 | `com.captaincodeau.ccw-repair` | daily 15:30 (was 12:45 until 2026-09-29, ticket 44) | `ccw repair --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-repair.log` |
-| `com.captaincodeau.ccw-archive` | weekly, Sunday 05:00 (was 03:00 until 2026-09-30, moved clear of the 02:00 sweep) | `ccw archive --to /Volumes/mac/cc-warehouse-archive`, then, only if that exits 0, `ccw archive --to /Volumes/mac/cc-warehouse-archive --verify` and one dated `weekly live verify ... exit N` line; the job's exit code is the verify's (since 2026-11-28, Gavin's Network_Plan Q23: A, "weekly archive check"; built under #8532, closed 2026-11-28) (was `~/cc-warehouse-archive` until 2026-09-29, ticket 44) | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-archive.log` |
+| `com.captaincodeau.ccw-archive` | weekly, Sunday 05:00 (was 03:00 until 2026-09-30, moved clear of the 02:00 sweep) | `ccw archive --to /Volumes/mac/cc-warehouse-archive --marked` (`--marked` since 2026-12-25, #11481), then, only if that exits 0, `ccw archive --to /Volumes/mac/cc-warehouse-archive --verify` and one dated `weekly live verify ... exit N` line; the job's exit code is the verify's (since 2026-11-28, Gavin's Network_Plan Q23: A, "weekly archive check"; built under #8532, closed 2026-11-28) (was `~/cc-warehouse-archive` until 2026-09-29, ticket 44) | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-archive.log` |
 | `com.captaincodeau.ccw-catalog-copy` | daily 01:30 (since 2026-11-28, Gavin's cc-warehouse Q3: A) | `sqlite3 .backup` of `~/cc-warehouse-data/catalog.sqlite` into `~/Library/Caches/cc-warehouse/catalog-copy.sqlite` (overwritten each night), `PRAGMA integrity_check`, copy to `<archive>/_catalog-backup.sqlite.tmp`, sha256 compared, then renamed to `_catalog-backup.sqlite`, all three in ccw's own Python (since 2026-11-29: under launchd macOS refuses `/bin/cp` and `touch` on the share, which failed the first scheduled run); refuses without `_archive-root.json`. Any failure logs one line and adds a bug record in cc-warehouse, so the next session sees it. Keeps the path aliases that `ccw reindex` cannot rebuild inside the share's host backup (#8531). 24 s on 2026-11-28 | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-catalog-copy.log` |
 | `com.captaincodeau.ccstats-dashboard` | daily 13:00 | `.venv/bin/python3 tools/ccstats/refresh.py --quiet` | `~/.claude/logs/ccstats-dashboard.log` |
 
@@ -68,8 +68,9 @@ Notes:
   disk and ends between 13:00 and 13:11, so the 12:45 repair fires INSIDE the sweep's
   window every day, and so does the 13:00 dashboard. The folders repair "fixes" are most
   likely ones the sweep stored minutes earlier and had not yet rendered. On the network
-  share the sweep is expected to take 2 to 2.5 hours (ticket 44, accepted and to be
-  measured). Moving the repair job past the sweep's real end is a plist edit outside this
+  share the sweep was expected to take 2 to 2.5 hours (ticket 44). **Measured 2026-12-25: 9 h 20 min**
+  for 8,508 items, started by hand on the code before #8759's fixes; the first run with them is
+  2026-12-26 02:00. A 02:00 sweep that long is still running at 05:00 on a Sunday. Moving the repair job past the sweep's real end is a plist edit outside this
   repo; MOVED to 15:30 on 2026-09-29 with the operator's word (dated `.bak` beside the plist).
 - **`ccw-repair` is the only DAILY sha256 integrity check, since 2026-09-29
   (W-20260929-A74).** `ccw doctor` at SessionStart now checks presence and size only
@@ -82,7 +83,7 @@ Notes:
   untouched and counts it; see "What repair does with what it finds" below. **Its exit
   code is 1 only when repair itself failed** (a render failed, a catalog row is
   missing); a held folder exits 0 and is counted in a `repair-summary` line instead.
-- All four use `--quiet` (sweep, repair, ccstats-dashboard) or rely on `ccw archive`'s own default output.
+- Sweep, repair and ccstats-dashboard use `--quiet`; `ccw-archive` relies on `ccw archive`'s own default output.
   For the three `ccw` jobs, since W-20261010-A12 every run ends with **one dated line**
   (a run that worked, a refusal, or a Python crash alike), so a run with no new line was
   killed or never started; `ccw doctor`'s `sweep`, `repair` and `archive` lines say which.
@@ -140,6 +141,10 @@ Notes:
   run (see `cli.py::_run_sweep`) - this is what actually renders a session that only
   `ccw sweep` (not the live SessionEnd hook) captured. `ccw-sweep.log` therefore reports
   BOTH capture failures and render (build) failures under one job.
+- dotfiles' `transcript-compress` packs old transcripts to `<id>.jsonl.zst` in place, and `ccw`
+  cannot read those. A sweep skips them, files their side files all the same (#13002), and since
+  2026-12-25 no longer counts one packed while it runs as a failure. The 1,259 "failed" of the
+  sweep that ended 2026-12-25 were that, 1,030 files with none missing.
 
 ## Hooks that fire on every Claude Code session
 
