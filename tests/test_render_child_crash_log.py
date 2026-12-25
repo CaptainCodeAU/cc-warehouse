@@ -60,7 +60,10 @@ def test_a_crash_before_the_childs_own_error_path_is_still_logged(
     records = [json.loads(line) for line in log_path.read_text().splitlines()]
     crashes = [r for r in records if r.get("status") == "error"]
     assert crashes, f"no error record among: {records}"
-    assert "render" in crashes[-1]["message"]
+    # By name, never "the last line": the hook's own detached children may still be
+    # running, meet the same broken catalog, and log their own crash after this one.
+    mine = [r for r in crashes if "(render --session s:deadbeef0000)" in r["message"]]
+    assert len(mine) == 1, f"this child's crash is not logged once: {crashes}"
 
 
 def test_the_original_exception_still_propagates(ccw_env: dict[str, str]) -> None:
