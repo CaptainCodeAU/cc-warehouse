@@ -766,8 +766,6 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
     an archive folder that does not exist. When no folder is found the files are
     LEFT WHERE THEY ARE and reported, never given an invented home (R5, F4).
     """
-    from cc_warehouse import archive, sidecars
-
     if config.archive_root is None or not config.archive_tool_results:
         return None
     try:
@@ -776,11 +774,22 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
         if _packed_away(path):
             return None
         return ItemOutcome(path.name, "error", f"unreadable: {exc}")
-    parsed = parser.parse_session(data)
-    directory = sidecars.locate(path, parsed.session_uuid)
+    return _sidecars_of(config, path, parser.parse_session(data).session_uuid)[0]
+
+
+def _sidecars_of(
+    config: Config, path: Path, session_uuid: str | None
+) -> tuple[ItemOutcome | None, list[Path]]:
+    """`_archive_sidecars` once the session is known: its outcome, and the archive
+    folders it looked in. `path` only says where the side folder is, so it may name
+    a transcript that has been packed."""
+    from cc_warehouse import archive, sidecars
+
+    assert config.archive_root is not None
+    directory = sidecars.locate(path, session_uuid)
     wanted = sorted(sidecars.SESSION_SIDECARS - {archive.SUBAGENTS_DIR})
     present = [name for name in wanted if (directory / name).is_dir()] if directory else []
-    scan = sidecars.scan(path, parsed.session_uuid)
+    scan = sidecars.scan(path, session_uuid)
     # NO EARLY RETURN when there is nothing to copy and no anomaly, and the
     # missing one was a real bug: a session whose anomaly has been FIXED has
     # nothing to copy and nothing to flag, and skipping it here left its
@@ -798,7 +807,7 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
             rows = conn.execute(
                 "SELECT DISTINCT p.label FROM session s JOIN project p ON p.id = s.project_id"
                 " WHERE s.session_uuid = ? ORDER BY p.label",
-                (parsed.session_uuid,),
+                (session_uuid,),
             ).fetchall()
         finally:
             conn.close()
@@ -807,7 +816,7 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
         folders: list[Path] = []
         for label in labels:
             folder = archive.session_folder(
-                config.archive_root, label, parsed.session_uuid, config.archive_timezone
+                config.archive_root, label, session_uuid, config.archive_timezone
             )
             if folder is not None and folder not in folders:
                 folders.append(folder)
@@ -816,10 +825,11 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
             # empty sidecar dir and no archive folder is not a problem worth a
             # line in a 24,000-item report.
             if not present and not scan.has_anomaly:
-                return None
-            return ItemOutcome(path.name, "skipped-sidecars-no-parent", str(directory or path))
+                return None, []
+            found = str(directory or path)
+            return ItemOutcome(path.name, "skipped-sidecars-no-parent", found), []
     except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
-        return ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}")
+        return ItemOutcome(path.name, "error", f"{type(exc).__name__}: {exc}"), []
     written = 0
     refused: list[str] = []
     changed = False
@@ -829,7 +839,7 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
         # folder must not hide what was written into its first.
         try:
             one_written, one_refused, one_changed = _sidecars_into(
-                config, folder, path, parsed, directory, present, scan
+                config, folder, path, session_uuid, directory, present, scan
             )
         except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
             failed.append(f"{folder.name}: {type(exc).__name__}: {exc}")
@@ -838,25 +848,110 @@ def _archive_sidecars(config: Config, path: Path) -> ItemOutcome | None:
         refused.extend(item for item in one_refused if item not in refused)
         changed = changed or one_changed
     if failed and not written:
-        return ItemOutcome(path.name, "error", "; ".join(failed))
+        return ItemOutcome(path.name, "error", "; ".join(failed)), folders
 
     if changed:
-        _log_sidecar_anomaly(config, parsed.session_uuid, path, scan, refused)
+        _log_sidecar_anomaly(config, session_uuid, path, scan, refused)
     if refused:
-        return ItemOutcome(path.name, "refused-sidecar", ", ".join(refused))
+        return ItemOutcome(path.name, "refused-sidecar", ", ".join(refused)), folders
     if written:
         where = ", ".join(str(folder) for folder in folders)
-        return ItemOutcome(path.name, "archived-sidecars", f"{written} file(s) -> {where}")
+        return ItemOutcome(path.name, "archived-sidecars", f"{written} file(s) -> {where}"), folders
     if scan.has_anomaly:
-        return ItemOutcome(path.name, "sidecar-anomaly", ", ".join(scan.unknown))
-    return None
+        return ItemOutcome(path.name, "sidecar-anomaly", ", ".join(scan.unknown)), folders
+    return None, folders
+
+
+def _archive_packed_sidecars(
+    config: Config, walk_root: Path, guard: "archive.RootGuard", progress: "_Progress"
+) -> list[ItemOutcome]:
+    if config.archive_root is None or not config.archive_tool_results:
+        return []
+    note = filed.FiledSubagents(config.root, config.archive_root, PACKED_SIDECARS_FILE)
+    outcomes: list[ItemOutcome] = []
+    packed = _packed_sessions(walk_root)
+    try:
+        for index, path in enumerate(packed):
+            progress.at("sidecars", len(packed), index)
+            handled = guard.run(
+                path.name, functools.partial(_packed_sidecars, config, path, note), _is_error
+            )
+            if handled is not None:
+                outcomes.append(handled)
+    finally:
+        _save_note(note)
+    return outcomes
+
+
+PACKED_SIDECARS_FILE = "packed-side-files-filed.json"
+
+
+def _packed_sessions(walk_root: Path) -> list[Path]:
+    """Each packed session with side files, as the path its transcript had.
+
+    Packing takes only the transcript: its side folder and file-history stay, and a
+    file that arrived or changed after the last visit was never copied (#13002)."""
+    out: list[Path] = []
+    keyed = _session_keyed_ids(walk_root)
+    for project_dir in project_dirs(walk_root):
+        names = _sidecar_dir_names(project_dir)
+        for packed in sorted(project_dir.glob(f"*{_JSONL_SUFFIX}.zst")):
+            path = packed.with_suffix("")
+            if _sidecar_candidate(path, names, keyed) and not path.exists():
+                out.append(path)
+    return out
+
+
+def _side_files_key(path: Path, session_uuid: str) -> str | None:
+    """One hash over the bytes of every side file of a packed session (R1), or None
+    when it has none. Sub-agent files are left out: their own pass files them."""
+    from cc_warehouse import external
+
+    home = external.home_for_transcript(path)
+    directory = sidecars.locate(path, session_uuid)
+    roots = [d for d in (directory, external.file_history_dir(home, session_uuid)) if d]
+    files = [
+        (f"{index}/{found.relative_to(root).as_posix()}", found)
+        for index, root in enumerate(roots)
+        for found in sorted(root.rglob("*"))
+        if found.is_file()
+        and not (
+            _SUBAGENTS_DIR_NAME in found.relative_to(root).parts
+            and sidecars.subagent_child_is_known(found.name)
+        )
+    ]
+    files += [(f"todo/{todo.name}", todo) for todo in external.todo_files(home, session_uuid)]
+    if not files:
+        return None
+    lines = [f"{name} {store.sha256_hex(found.read_bytes())}" for name, found in files]
+    return store.sha256_hex("\n".join([session_uuid, *lines]).encode())
+
+
+def _packed_sidecars(
+    config: Config, path: Path, note: filed.FiledSubagents
+) -> ItemOutcome | None:
+    """The sidecar pass for one packed session. The uuid is the file's name, because
+    the payload cannot be read here; it only JOINS a session the catalog already
+    holds (F4). The note keeps this to a local read on most nights (`filed.py`)."""
+    session_uuid = path.name.split(".", 1)[0]
+    try:
+        key = _side_files_key(path, session_uuid)
+        if key is None or note.holds(key) is not None:
+            return None
+    except OSError as exc:
+        return ItemOutcome(path.name, "error", f"unreadable: {exc}")
+    outcome, folders = _sidecars_of(config, path, session_uuid)
+    troubled = outcome is not None and outcome.action in {"error", "refused-sidecar"}
+    if folders and not troubled:
+        note.add(key, folders[0], 0)
+    return outcome
 
 
 def _sidecars_into(
     config: Config,
     folder: Path,
     path: Path,
-    parsed: "parser.ParsedSession",
+    session_uuid: str | None,
     directory: Path | None,
     present: "list[str]",
     scan: "object",
@@ -868,7 +963,7 @@ def _sidecars_into(
     from cc_warehouse import archive, sidecars
 
     assert isinstance(scan, sidecars.SidecarScan)
-    gathered_written, gathered_refused = _gather_external(config, folder, path, parsed)
+    gathered_written, gathered_refused = _gather_external(config, folder, path, session_uuid)
     refused: list[str] = list(gathered_refused)
     written = gathered_written
     assert directory is not None or not present  # `present` is empty without a dir
@@ -885,9 +980,9 @@ def _sidecars_into(
         # session, the log says what HAPPENED and when, across all of them,
         # and only the log can be counted afterwards.
         for item in copied.refused:
-            capture.log_sidecar_trouble(config, parsed.session_uuid, "refused", name, item)
+            capture.log_sidecar_trouble(config, session_uuid, "refused", name, item)
         for item in copied.errors:
-            capture.log_sidecar_trouble(config, parsed.session_uuid, "error", name, item)
+            capture.log_sidecar_trouble(config, session_uuid, "error", name, item)
     if directory is not None:
         title_file = directory / archive.CUSTOM_TITLE_FILE
         if title_file.is_file():
@@ -898,7 +993,7 @@ def _sidecars_into(
                     written += 1
             except OSError as exc:
                 capture.log_sidecar_trouble(
-                    config, parsed.session_uuid, "error", archive.CUSTOM_TITLE_FILE, str(exc)
+                    config, session_uuid, "error", archive.CUSTOM_TITLE_FILE, str(exc)
                 )
         for plain in sorted(sidecars.PLAIN_FILES):
             plain_file = directory / plain
@@ -910,9 +1005,9 @@ def _sidecars_into(
                 ):
                     written += 1
             except OSError as exc:
-                capture.log_sidecar_trouble(config, parsed.session_uuid, "error", plain, str(exc))
+                capture.log_sidecar_trouble(config, session_uuid, "error", plain, str(exc))
         extra_written, extra_refused = capture.fold_session_extras(
-            config, parsed.session_uuid, folder, directory
+            config, session_uuid, folder, directory
         )
         written += extra_written
         refused.extend(extra_refused)
@@ -937,7 +1032,7 @@ def _session_keyed_ids(walk_root: Path) -> frozenset[str]:
 
 
 def _gather_external(
-    config: Config, folder: Path, path: Path, parsed: "parser.ParsedSession"
+    config: Config, folder: Path, path: Path, session_uuid: str | None
 ) -> tuple[int, list[str]]:
     """Copy this session's file-history and todos into its archive folder (39b).
 
@@ -958,16 +1053,16 @@ def _gather_external(
     home = external.home_for_transcript(path)
     written = 0
     refused: list[str] = []
-    snapshots = external.file_history_dir(home, parsed.session_uuid)
+    snapshots = external.file_history_dir(home, session_uuid)
     if snapshots is not None:
         copied = archive.copy_companion_dir(folder, external.FILE_HISTORY_DIR, snapshots)
         written += copied.written
         refused.extend(f"{external.FILE_HISTORY_DIR}/{item}" for item in copied.refused)
         for item in copied.refused:
             capture.log_sidecar_trouble(
-                config, parsed.session_uuid, "refused", external.FILE_HISTORY_DIR, item
+                config, session_uuid, "refused", external.FILE_HISTORY_DIR, item
             )
-    for todo in external.todo_files(home, parsed.session_uuid):
+    for todo in external.todo_files(home, session_uuid):
         try:
             outcome = archive.write_companion_file(
                 folder, external.TODOS_DIR, Path(todo.name), todo.read_bytes()
@@ -979,7 +1074,7 @@ def _gather_external(
         elif outcome == "refused":
             refused.append(f"{external.TODOS_DIR}/{todo.name}")
             capture.log_sidecar_trouble(
-                config, parsed.session_uuid, "refused", external.TODOS_DIR, todo.name
+                config, session_uuid, "refused", external.TODOS_DIR, todo.name
             )
     return written, refused
 
@@ -1725,6 +1820,8 @@ def sweep(
                 )
                 if handled is not None:
                     outcomes.append(handled)
+            if limit is None and window is None:
+                outcomes.extend(_archive_packed_sidecars(config, walk_root, guard, progress))
             # SCAN ONCE, JOIN TWICE: `_archive_stranded` and `_process_history`
             # both need "every archived session's uuid mapped to its folder", so
             # it is read here, once, instead of each pass paying for its own full
@@ -1929,7 +2026,7 @@ def _save_note(note: filed.FiledSubagents | None) -> None:
     try:
         note.save()
     except OSError as exc:
-        print(f"sweep: {filed.FILED_FILE}: not recorded: {exc}", file=sys.stderr)
+        print(f"sweep: {note.name}: not recorded: {exc}", file=sys.stderr)
 
 
 def _subagent_failed(result: tuple[ItemOutcome, bool]) -> bool:

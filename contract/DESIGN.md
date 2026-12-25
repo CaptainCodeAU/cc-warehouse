@@ -2947,7 +2947,7 @@ Records: cc-warehouse #10256, #10257, #11539. The first two close items 8 and 9 
 3. `<id>.jsonl.zst` is a transcript for the two questions `sidecars.py` answers: is this side
    folder a stray, and is this file a stranger. ccw still cannot read one. A file added to a
    packed session's side folder after the packing is not copied until the transcript is
-   unpacked.
+   unpacked. (Replaced the same day: "the side files of a packed session", below.)
 Tests: `tests/test_side_folder_edges.py`.
 
 ### 2026-12-25 - `ccw holds`, proof that the archive has an exact file
@@ -3049,3 +3049,22 @@ not file it, so it is captured as before.
 
 **Not changed:** the `wf_` folders and rows already there. Nothing is deleted; the bytes will
 sit in both places. Tests: `tests/test_workflow_journals.py`.
+
+### 2026-12-25 - the side files of a packed session
+
+Record: cc-warehouse #13002. Replaces the last two sentences of item 3 of "three edges of side
+folders".
+
+**The rule.** Packing takes only the transcript, so the sweep's sidecar pass visits packed
+sessions too: the side folder, file-history and todos. The payload cannot be read, so the uuid
+is the file's name; it only joins a session the catalog already holds, and nothing is filed for
+one it does not (F4). A windowed or limited sweep leaves them for the next full one.
+
+**The cost.** 3,683 packed sessions hold 51,160 side files on this machine. Each night their
+bytes are hashed on the local disk and compared with a local note
+(`packed-side-files-filed.json`, the same kind as the sub-agents' in `filed.py`). The archive is
+read only when they changed, when the session's folder is gone, or once in 7 days.
+
+**Why.** 9 changed side files, whose second copies the 2026-12-25 ruling keeps, were in sessions
+packed that morning, so the sweep passed them by. Of 27,680 such files checked that day, none
+was missing and 1 differed in size. Tests: `tests/test_packed_side_files.py`.

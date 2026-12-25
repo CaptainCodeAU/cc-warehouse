@@ -309,6 +309,7 @@ WALKERS: dict[tuple[str, str], str] = {
     ("relocate.py", "_scan_content"): "configured repo roots, rewriting paths, never transcripts",
     ("relocate.py", "_subdir_encodings"): "a repo's own directories, names only",
     ("sweep.py", "_orphan_object_paths"): "the vault's objects/, not the source tree",
+    ("sweep.py", "_side_files_key"): "one packed session's own <uuid>/ dir and stores, hashed",
     ("store.py", "verify_walk"): "the vault's objects/, not the source tree",
     ("capture.py", "_archive_subagents_of"): "one session's own subagents/ dir",
     ("archive.py", "_mirror_tree"): "one session's own companion dir, copied",

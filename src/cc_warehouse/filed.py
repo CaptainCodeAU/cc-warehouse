@@ -9,6 +9,9 @@ It is a note, never evidence (R5). Any doubt means the full read: an unreadable 
 different archive root, a copy that is missing or cut short. And every copy is still
 read in full at least once in `EVERY_DAYS`, a share of them each night, because that read
 is what finds and heals a copy the drive damaged (#13012).
+
+The sweep keeps a second note of the same kind for the side files of packed sessions,
+where the copy is the session's folder (#13002).
 """
 
 import json
@@ -56,8 +59,11 @@ def due(key: str, read_on: int, day: int) -> bool:
 class FiledSubagents:
     """The note, loaded once per sweep and saved once at the end of its pass."""
 
-    def __init__(self, warehouse_root: Path, archive_root: Path) -> None:
-        self._path = warehouse_root / FILED_FILE
+    def __init__(
+        self, warehouse_root: Path, archive_root: Path, name: str = FILED_FILE
+    ) -> None:
+        self.name = name
+        self._path = warehouse_root / name
         self._archive_root = archive_root
         self._day = today()
         self._rows: dict[str, tuple[str, int, int]] = {}  # key -> path, bytes, day read
