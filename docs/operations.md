@@ -514,6 +514,9 @@ state as "share away", not broken:
   vault off (nothing else holds the sessions), an unmarked folder with content (a real
   tree that needs `--init`), a bad marker, or a warehouse overlap. The Mac, whose share is
   mounted all the time and which runs `keep_objects = false`, is unchanged.
+- **`heartbeat.json` has an outside reader:** dotfiles' `ccw-watch` reads `at`, `share` and
+  `share_written_at` at every session start and warns when the share copy is over 3 days old. Tell
+  dotfiles-main before changing those keys.
 - **The clock:** the LOCAL `heartbeat.json` in the warehouse root, written by the sweep;
   never the share's copy. The last share write is its `share_written_at`, else `at` when
   `share` is "written". No heartbeat, an unreadable one, or no proof the share was ever
