@@ -222,6 +222,15 @@ failing) is still a bug to report.
   - CCW Data folder on the local machine: `~/cc-warehouse-data`
   Label a comparison by direction: which side is missing what.
 
+## THE MAIN GOAL: move to the one server (record #11540)
+
+The principal, 2026-12-25: "remember this entire task of moving to the one server as the
+primary thing that we need to do" and "Everything else can be done on the side." Every
+session starts from #11540's current stage and works its next step first. Other work goes
+on the side, and a fault comes first only when it blocks the current stage or could lose
+data. When a stage ends, ask him for the next one straight away: stages 2 to 6 each need his
+yes. He must never have to remind a session of this.
+
 ## Current phase
 
 **v1 is CLOSED (2026-07-24).** Every slice in the DESIGN section 16 build order landed and
