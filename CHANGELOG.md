@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+`ccw import` and a `ccw build` run by hand pause when the archive's drive goes away and stop with one line when it does not return, as a sweep does. A build by hand is not repeated by the next sweep. What a stopped sweep or import stored gets its pages at the next sweep.
+
 A sweep tells a session from a sub-agent by its first message instead of reading every file to its end.
 
 `ccw render --session` says so when it writes nothing, and names the session's current version. The exit code stays 0.

@@ -1549,7 +1549,13 @@ def _run_build(args: Sequence[str]) -> int:
     rebuild = "--rebuild" in rest
     include_hidden = "--include-hidden" in rest
     config = _load(rest)
-    report = build.build(config, rebuild=rebuild, include_hidden=include_hidden)
+    started = datetime.now(UTC)
+    report = build.build(
+        config,
+        rebuild=rebuild,
+        include_hidden=include_hidden,
+        root_guard=archive.RootGuard(config, "build"),
+    )
     if any(outcome.action == build.BUILD_LOCK_HELD for outcome in report.outcomes):
         # Ticket 42 #2: see the matching comment in _run_sweep.
         _log_run_summary(config, "build", "error", "refused: lock held by a live holder")
@@ -1564,10 +1570,16 @@ def _run_build(args: Sequence[str]) -> int:
     # "unchanged" is its own segment, never folded into "built" (R10/F6):
     # an all-skipped run must not read as "0 built" with no explanation,
     # mirroring archive.MigrationReport.summary()'s "N unchanged" line.
+    lost, paused = _root_trouble(report, "build")
+    sessions = len(report.outcomes) - len(lost) - len(paused)
     summary = (
-        f"{len(report.outcomes)} sessions, {built} built, "
+        f"{sessions} sessions, {built} built, "
         f"{unchanged} unchanged, {len(failures)} failed"
     )
+    if paused:
+        summary += f", paused {len(paused)} time(s) waiting for the archive root"
+    if not lost:
+        _note_whole_build(config, started)
     # W-20260929-A58: a head a hook capture superseded mid-run is not a failure,
     # and says so only when it happened, so an ordinary run's line is unchanged.
     superseded = sum(1 for outcome in report.outcomes if outcome.action == build.SUPERSEDED)
@@ -1580,9 +1592,34 @@ def _run_build(args: Sequence[str]) -> int:
         summary += f", {len(held)} held for repair"
         for outcome in held:
             print(f"build held: {outcome.item}: {outcome.detail}", file=sys.stderr)
-    _log_run_summary(config, "build", "error" if failures else "ok", summary)
+    if lost:
+        summary += "; stopped: " + "; ".join(o.detail for o in lost)
+    _log_run_summary(config, "build", "error" if failures or lost else "ok", summary)
     print(f"build: {summary}")
-    return 1 if failures else 0
+    return 1 if failures or lost else 0
+
+
+def _root_trouble(
+    report: BatchReport, what: str
+) -> tuple[list[ItemOutcome], list[ItemOutcome]]:
+    """The one stop and the pauses of a run whose archive root went away; the stop is
+    named on stderr (W-20261002-A72, and #1694 for a build by hand and an import)."""
+    lost = [o for o in report.outcomes if o.action == archive.ROOT_LOST]
+    for outcome in lost:
+        print(f"{what} stopped: {outcome.detail}", file=sys.stderr)
+    return lost, [o for o in report.outcomes if o.action == archive.ROOT_PAUSED]
+
+
+def _note_whole_build(config: Config, started: datetime) -> None:
+    """Record that every head was built, and checked in full, from `started`, so the next
+    sweep does not do it again (#8565). Best effort: unsaid, it builds once too often."""
+    if config.archive_root is None:
+        return
+    try:
+        archive.mark_built(config.root, started)
+        archive.mark_checked(config.root, started)
+    except OSError as exc:
+        print(f"build: its record was not written: {exc}", file=sys.stderr)
 
 
 def _render_flags(rest: Sequence[str]) -> tuple[str | None, str | None, str | None]:
@@ -2159,6 +2196,7 @@ def _run_import(args: Sequence[str]) -> int:
     failures = report.failures
     for outcome in failures:
         print(f"import failed: {outcome.item}: {outcome.detail or outcome.action}", file=sys.stderr)
+    lost, paused = _root_trouble(report, "import")
 
     def _count(action: str) -> int:
         return sum(1 for outcome in report.outcomes if outcome.action == action)
@@ -2176,20 +2214,30 @@ def _run_import(args: Sequence[str]) -> int:
             elif outcome.action == import_tree.SUBAGENT_ACTION:
                 print(f"  sub-agent, refused: {outcome.item}")
         print(
-            f"import: {len(report.outcomes)} items, {stored} stored, "
+            f"import: {len(report.outcomes) - len(lost) - len(paused)} items, {stored} stored, "
             f"{len(pruned)} skipped branch, {kept} kept as not a session, "
             f"{subagents} sub-agents refused, {len(failures)} failed"
         )
     # PROJECT WHAT WE JUST STORED, for the reason sweep does (2026-08-04): a
     # stored-but-unrendered session inverts the archive-first premise, and
     # `ccw archive --verify` reported 3,194 problems the one time it happened.
-    if stored:
-        build_report = build.build(config)
+    if stored and not lost:
+        started = datetime.now(UTC)
+        build_report = build.build(
+            config, root_guard=archive.RootGuard(config, "import-triggered build")
+        )
         for outcome in build_report.failures:
             print(f"import: projection failed: {outcome.item}: {outcome.detail}", file=sys.stderr)
+        lost, _paused = _root_trouble(build_report, "import: projection")
+        locked = any(o.action == build.BUILD_LOCK_HELD for o in build_report.outcomes)
+        if not lost and not locked:
+            _note_whole_build(config, started)
         if build_report.failures:
             return 1
-    return 1 if failures else 0
+    if stored and lost:
+        # As a stopped sweep does: the next one builds what has no pages yet (#1696).
+        archive.mark_owed(config.root, datetime.now(UTC))
+    return 1 if failures or lost else 0
 
 
 def _run_status() -> int:

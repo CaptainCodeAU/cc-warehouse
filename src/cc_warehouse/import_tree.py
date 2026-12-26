@@ -35,6 +35,7 @@ one place. The source tree is never written (F9); item failures are named and th
 batch continues (R5/R10).
 """
 
+import functools
 import json
 from pathlib import Path
 
@@ -214,10 +215,21 @@ def import_tree(
             ItemOutcome(str(directory), SKIPPED_BRANCH_ACTION, "pruned by name")
             for directory in pruned
         )
-        for path in paths:
-            outcome, digest = _import_one(config, path)
+        # A long import outlives a dropped share: it pauses, then stops, as a sweep does.
+        guard = archive.RootGuard(config, "import")
+        for index, path in enumerate(paths):
+            try:
+                outcome, digest = guard.run(
+                    path.name,
+                    functools.partial(_import_one, config, path),
+                    lambda pair: pair[0].action == "error",
+                )
+            except archive.RootLost:
+                outcomes.append(guard.lost_outcome(len(paths) - index))
+                break
             outcomes.append(outcome)
             entries.append({"source": str(path), "hash": digest, "outcome": outcome.action})
+        outcomes.extend(guard.pauses)
         logs_dir = config.root / _LOGS_DIR
         logs_dir.mkdir(parents=True, exist_ok=True)
         store.atomic_write(logs_dir / _MANIFEST_NAME, json.dumps(entries, indent=2).encode())
