@@ -6,7 +6,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import remote_world
@@ -238,9 +238,9 @@ def test_no_call_runs_in_the_sessions_own_folder(
     places: list[object] = []
     real = subprocess.run
 
-    def run(*args: Any, **more: Any) -> Any:
+    def run(*args: Any, **more: Any) -> object:
         places.append(more.get("cwd"))
-        return real(*args, **more)
+        return cast(object, real(*args, **more))
 
     monkeypatch.setattr(subprocess, "run", run)
     remote.send("--after-session")
