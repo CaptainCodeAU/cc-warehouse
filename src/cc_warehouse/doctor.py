@@ -560,7 +560,7 @@ def _catalog_index(
     config: Config, limit: int, also: frozenset[str] = frozenset()
 ) -> _CatalogIndex:
     """One read-only pass over the catalog: every archived uuid, the newest
-    payload start, and the `limit` most recently STARTED heads with their
+    payload start, and the `limit` most recently started or captured heads with their
     computed folder paths, followed by the heads for any `also` session uuids
     outside that window (W-20260929-A82: `ccw repair`'s open refusals). No
     catalog, or an unreadable one, is an empty index, never an exception and
@@ -598,7 +598,9 @@ def _catalog_index(
             dated.append(
                 (moment, short, label, first_ts, session_uuid, captured_at, payload_hash, hidden)
             )
-        dated.sort(key=lambda row: row[0], reverse=True)
+        # A resumed old session starts long ago and is written now: the newest of the
+        # two decides, so its folder is looked at too (#1674).
+        dated.sort(key=lambda row: (max(row[0], _moment(row[5]) or row[0]), row[0]), reverse=True)
         sample = dated[:limit]
         in_window = {row[4] for row in sample}
         sample += [row for row in dated[limit:] if row[4] in also and row[4] not in in_window]
@@ -920,7 +922,7 @@ def _dispatch_gap(
     if sessions is None:
         sessions = sweep.source_transcripts(walk_root)[0]
     grace_cutoff = now - timedelta(seconds=_DISPATCH_GRACE_SECONDS)
-    gaps: list[tuple[str, datetime]] = []
+    gaps: list[tuple[Path, datetime]] = []
     for path in sessions:
         uuid = path.name.removesuffix(".jsonl")
         if uuid in archived or uuid in started:
@@ -928,15 +930,19 @@ def _dispatch_gap(
         moment = _moment(_last_activity(path))
         if moment is None or moment >= grace_cutoff or moment < cutoff:
             continue
-        gaps.append((uuid, moment))
+        gaps.append((path, moment))
 
+    # The hash is the identity: a file not named by its session's id can be cataloged
+    # (#1688), as `_overdue` already asks.
+    missing = set(_uncataloged(config, [path for path, _when in gaps]))
+    gaps = [pair for pair in gaps if pair[0] in missing]
     if not gaps:
         return True, "0 session(s) missing a hook dispatch"
     gaps.sort(key=lambda pair: pair[1])
-    uuid, moment = gaps[0]
+    first, moment = gaps[0]
     return (
         False,
-        f"{len(gaps)} session(s) never reached ccw-hook.log, e.g. {uuid}"
+        f"{len(gaps)} session(s) never reached ccw-hook.log, e.g. {first.stem}"
         f" last active {moment.isoformat()}",
     )
 
@@ -2013,6 +2019,8 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
         command, hook_source = matches[0]
         detail = (
             f"SessionEnd capture hook found via {hook_source}: {command}"
+            # A session started with its own settings file reads that one instead (#1705).
+            " (switched on in ~/.claude/settings.json, the only settings file read here)"
             if hook_source
             else f"SessionEnd capture hook found: {command}"
         )
@@ -2040,12 +2048,15 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
 
     # Ticket 44b: the session figure from the catalog, no tree walk; the
     # sub-agent figure stays with `ccw status` until ticket 44d indexes it.
-    gap = status.uncaptured_gap(config, walk_root, subagents=False)
+    # Every folder a plain `ccw sweep` walks (#1709).
+    others = config.extra_sources if source is None else ()
+    gap = status.uncaptured_gap(config, walk_root, subagents=False, more=others)
     checks.append(Check("uncaptured", True, status.gap_line(gap), blocking=False))
 
     # One walk for both checks that read it (engage #12800).
     sessions = sweep.source_transcripts(walk_root)[0]
-    count, oldest = _overdue(config, walk_root, sessions)
+    elsewhere = [path for one in others for path in sweep.source_transcripts(one)[0]]
+    count, oldest = _overdue(config, walk_root, [*sessions, *elsewhere])
     checks.append(
         Check(
             "overdue",

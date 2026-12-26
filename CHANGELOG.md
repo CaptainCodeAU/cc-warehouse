@@ -22,6 +22,12 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+`ccw doctor`'s `hook` line names the settings file it read.
+
+Commands that pick each session's current copy read the capture events once, so they stay fast on a list no newer `ccw` has written to yet.
+
+`ccw doctor` and `ccw status` count missed sessions in every folder the sweep walks, `extra_sources` included. Doctor also checks the folder of an old session that was resumed lately, and no longer reports a file it already holds under another name as never seen by the hook.
+
 A sweep's summary counts folders held for repair, and a sweep that stopped early says its count of files left includes unchanged ones.
 
 Reading a session takes far less processor time: characters that cannot be written to a file are now looked for in one pass. The result is the same.

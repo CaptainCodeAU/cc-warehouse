@@ -395,6 +395,10 @@ def head_rank_cte(config: Config, *, one_session: bool = False) -> str:
     keeps the larger copy, except when a smaller one holds every line of it and more
     (`owner_lines.grew_after_trimming`). Size cannot say which happened, so capture
     leaves a `took-place` event for that case and the newest such event comes first.
+
+    The events are read ONCE, in a join, never per row: a read-only command cannot make
+    the index a writer adds, and without it one lookup per session row took minutes on a
+    real catalog (46,432 rows, 297,532 events; 26 Dec 2026).
     """
     stored_only = not config.keep_objects and config.archive_root is not None
     return f"""
@@ -405,13 +409,14 @@ WITH versions AS (
            ROW_NUMBER() OVER (
                PARTITION BY COALESCE(s.session_uuid, 'row-' || s.rowid), p.label,
                             substr(s.first_ts, 1, 19)
-               ORDER BY COALESCE((SELECT MAX(e.id) FROM capture_event e
-                                  WHERE e.session_hash = s.hash
-                                    AND e.action = 'took-place'), 0) DESC,
+               ORDER BY COALESCE(t.newest, 0) DESC,
                         COALESCE(s.size_bytes, -1) DESC, s.captured_at, s.rowid
            ) > 1 AS displaced
     FROM session s
     JOIN project p ON p.id = s.project_id
+    LEFT JOIN (SELECT session_hash, MAX(id) AS newest FROM capture_event
+               WHERE action = 'took-place' GROUP BY session_hash) t
+           ON t.session_hash = s.hash
     {"WHERE s.session_uuid = ?" if one_session else ""}
 ),
 ranked AS (

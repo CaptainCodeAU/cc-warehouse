@@ -122,6 +122,8 @@ class UncapturedGap:
     subagents: int | None
     source: Path
     archive_root: Path | None
+    # How many of `extra_sources` were counted beside `source`.
+    more: int = 0
 
 
 def cataloged_session_uuids(root: Path) -> set[str]:
@@ -204,9 +206,17 @@ def _unfiled_subagents(config: Config, archive_root: Path, paths: Sequence[Path]
 
 
 def uncaptured_gap(
-    config: Config, source: Path | None = None, *, subagents: bool = True
+    config: Config,
+    source: Path | None = None,
+    *,
+    subagents: bool = True,
+    more: Sequence[Path] | None = None,
 ) -> UncapturedGap:
     """Sessions and sub-agents in the source tree with no archive folder.
+
+    With no `source` this covers every folder a plain `ccw sweep` walks: the default one
+    and each of `extra_sources` (#1709). `more` names those others for a caller that has
+    its own `source` for the first.
 
     TICKET 44b: the SESSION figure comes from the catalog (`cataloged_session_uuids`),
     not from a walk, in both `ccw status` and `ccw doctor` -- one instrument for one
@@ -236,6 +246,8 @@ def uncaptured_gap(
     itself if it does not exist (F9).
     """
     walk_root = source if source is not None else Path.home() / ".claude" / "projects"
+    if more is None:
+        more = config.extra_sources if source is None else ()
     if config.archive_root is None:
         return UncapturedGap(0, 0 if subagents else None, walk_root, None)
     archived = cataloged_session_uuids(config.root)
@@ -245,6 +257,10 @@ def uncaptured_gap(
     # put a filename-shaped identity check in a module that has no business
     # holding one.
     session_paths, subagent_paths = sweep.source_transcripts(walk_root)
+    for other in more:
+        its_sessions, its_subagents = sweep.source_transcripts(other)
+        session_paths = [*session_paths, *its_sessions]
+        subagent_paths = [*subagent_paths, *its_subagents]
     sessions = sum(
         1
         for path in session_paths
@@ -254,7 +270,7 @@ def uncaptured_gap(
     outstanding = (
         _unfiled_subagents(config, config.archive_root, subagent_paths) if subagents else None
     )
-    return UncapturedGap(sessions, outstanding, walk_root, config.archive_root)
+    return UncapturedGap(sessions, outstanding, walk_root, config.archive_root, len(more))
 
 
 def gap_line(gap: UncapturedGap) -> str:
@@ -266,14 +282,15 @@ def gap_line(gap: UncapturedGap) -> str:
     """
     if gap.archive_root is None:
         return "Uncaptured: (no archive configured; set archive_root to track this)"
+    where = f"{gap.source}" + (f" and {gap.more} more folder(s)" if gap.more else "")
     if gap.subagents is None:
         return (
-            f"Uncaptured: {gap.sessions} session(s) in {gap.source}"
+            f"Uncaptured: {gap.sessions} session(s) in {where}"
             " with no catalog row (sub-agents: ccw status)"
         )
     return (
         f"Uncaptured: {gap.sessions} session(s), {gap.subagents} sub-agent(s)"
-        f" in {gap.source} with no archive folder"
+        f" in {where} with no archive folder"
     )
 
 

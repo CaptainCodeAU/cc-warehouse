@@ -182,6 +182,8 @@ def test_doctor_never_touches_a_folder_outside_the_recency_sample(
     assert run_ccw(["sweep", "--quiet"], ccw_env).code == 0
     old_folder = folder_of(archive_root, UUID_OLD)
     new_folder = folder_of(archive_root, UUID_A)
+    # Not captured lately either, or it would belong in the sample (#1674).
+    age_capture(ccw_env, UUID_OLD, seconds_ago=86400 * 365)
 
     monkeypatch.setattr(doctor, "_DESYNC_SAMPLE", 1)
     touches = ArchiveTouches(archive_root)

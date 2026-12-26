@@ -188,6 +188,8 @@ def test_a_plugin_hook_that_calls_a_WRAPPER_is_still_found(
     assert "NO capture hook" not in hook_line, (
         f"a working plugin wrapper was reported as missing: {hook_line!r}"
     )
+    # It says which settings file it judged by (#1705).
+    assert "~/.claude/settings.json" in result.out
 
 
 def test_a_ccw_looking_command_in_another_event_is_not_claimed_as_the_hook(

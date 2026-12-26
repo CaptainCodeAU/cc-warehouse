@@ -356,3 +356,20 @@ def test_a_session_with_only_undated_payloads_still_has_a_head(
     config = _configure(ccw_env, tmp_path, keep_objects=False)
     _capture(ccw_env, config, JOURNAL)
     assert _head(config) == _sha(JOURNAL)
+
+
+@pytest.mark.parametrize("one_session", [False, True])
+def test_the_ranking_never_looks_events_up_per_row(tmp_path: Path, one_session: bool) -> None:
+    """Without the index a writer adds, a lookup per row made `ccw doctor` run for minutes
+    on a real catalog (26 Dec 2026). The events must be read once, index or not."""
+    config = Config(root=tmp_path, archive_root=tmp_path / "archive", keep_objects=False)
+    conn = catalog.open_catalog(tmp_path)
+    conn.execute("DROP INDEX idx_event_took_place")
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN "
+        + build.head_rank_cte(config, one_session=one_session)
+        + "SELECT short FROM ranked WHERE rn = 1",
+        ("x",) if one_session else (),
+    ).fetchall()
+    assert plan
+    assert not [row for row in plan if "CORRELATED" in str(row[-1])]

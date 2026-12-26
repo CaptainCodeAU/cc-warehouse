@@ -30,7 +30,10 @@ failing) is still a bug to report.
   IN THIS REPO** (moved here 2026-08-10, ticket 28.19). Before editing ANY Claude Code
   hook/plugin file, in this repo or any other, run
   `uv run python3 -c "import json; print(json.load(open('$HOME/.claude/settings.json'))['enabledPlugins'])"`
-  and confirm the target plugin's `plugin@marketplace` key is `true` there. Do not
+  and confirm the target plugin's `plugin@marketplace` key is `true` there. A session
+  started by engage does not read that file: check the same key in
+  `~/CODE/CaptainCodeAU/CaptainCodeAU-isolinear/engine-room/config/settings.json` too
+  (#1705; `ccw doctor` reads only the first, and says so). Do not
   infer "which plugin is live" from a CLAUDE.md narrative, a ticket's prose, or which
   repo "looks current" - all three were stale on 2026-08-23 and a session built a real
   feature (ticket 24.7) into `claude-transcript-exporter@gz-claude-code-plugins`, a
