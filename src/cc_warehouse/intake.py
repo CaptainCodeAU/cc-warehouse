@@ -381,6 +381,16 @@ def _saved_receipts(place: Path) -> list[dict[str, object]]:
         return []
 
 
+def _shut(folder: Path) -> bool:
+    """The gate shuts a batch while its sender may still be writing to it. That one is
+    waiting, not cut and not broken: it is left where it is, and says nothing."""
+    try:
+        with os.scandir(folder):
+            return False
+    except PermissionError:
+        return True
+
+
 def take(place: Path) -> tuple[Receipt, ...]:
     """Take every finished batch in, oldest first, and return their receipts.
 
@@ -397,7 +407,10 @@ def take(place: Path) -> tuple[Receipt, ...]:
         folders = [
             path
             for path in (sorted(drop.iterdir()) if drop.is_dir() else [])
-            if _BATCH.fullmatch(path.name) and path.is_dir() and not path.is_symlink()
+            if _BATCH.fullmatch(path.name)
+            and path.is_dir()
+            and not path.is_symlink()
+            and not _shut(path)
         ]
         out: list[Receipt] = []
         unfinished: list[Path] = []

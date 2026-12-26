@@ -69,8 +69,8 @@ Notes:
   window every day, and so does the 13:00 dashboard. The folders repair "fixes" are most
   likely ones the sweep stored minutes earlier and had not yet rendered. On the network
   share the sweep was expected to take 2 to 2.5 hours (ticket 44). **Measured 2026-12-25: 9 h 20 min**
-  for 8,508 items, started by hand on the code before #8759's fixes; the first run with them is
-  2026-12-26 02:00. A 02:00 sweep that long is still running at 05:00 on a Sunday. Moving the repair job past the sweep's real end is a plist edit outside this
+  for 8,508 items, before #8759's fixes; **2026-12-26, the first run with them: 4 h 38 min**
+  for 7,653 items, 0 failed, ended 06:38. So a 02:00 sweep is still running at 05:00 on a Sunday. Moving the repair job past the sweep's real end is a plist edit outside this
   repo; MOVED to 15:30 on 2026-09-29 with the operator's word (dated `.bak` beside the plist).
 - **`ccw-repair` is the only DAILY sha256 integrity check, since 2026-09-29
   (W-20260929-A74).** `ccw doctor` at SessionStart now checks presence and size only

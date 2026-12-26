@@ -58,6 +58,21 @@ def test_a_dead_batch_is_set_aside_once_a_later_one_is_complete(world: World) ->
     assert world.keep_tree() == GOOD
 
 
+def test_a_batch_the_gate_has_shut_waits_even_behind_a_later_one(world: World) -> None:
+    world.send()
+    (shut,) = (world.place / "drop").iterdir()
+    shut.chmod(0)
+    try:
+        assert intake.take(world.place) == ()
+        (world.note / send.NOTE_FILE).write_bytes(b"")
+        world.send()
+        assert len(intake.take(world.place)) == 1  # the later one is taken
+        assert list((world.place / "drop").iterdir()) == [shut]  # never set aside as cut
+    finally:
+        shut.chmod(0o700)
+    assert [receipt.ok for receipt in intake.take(world.place)] == [True]
+
+
 def test_a_damaged_file_is_named_and_sent_again(world: World) -> None:
     world.send()
     world.batch_file(SESSION).write_bytes(b"x" * len(GOOD[SESSION]))
