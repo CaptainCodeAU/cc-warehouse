@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A session that moved to another project keeps a folder under each. A build now also refreshes the older folder when its side files changed, so `ccw archive --verify` no longer calls it damaged, and a sweep files a new sub-agent in the session's current folder.
+
 A sweep also copies new and changed side files of a session whose transcript was packed to `.jsonl.zst`.
 
 A sweep no longer reports a transcript as failed when another tool packed it (`.jsonl.zst`) after the sweep had listed it.

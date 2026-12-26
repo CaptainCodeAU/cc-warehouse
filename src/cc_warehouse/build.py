@@ -927,6 +927,13 @@ def _build_heads(
                 outcomes.extend(guard.pauses)
                 return BatchReport(tuple(outcomes))
             done += 1
+    try:
+        outcomes.extend(_settle_older_folders(config, conn, heads, options, guard))
+    except archive.RootLost:
+        assert guard is not None
+        outcomes.append(guard.lost_outcome(0))
+        outcomes.extend(guard.pauses)
+        return BatchReport(tuple(outcomes))
     # Prune retired dirs ONLY on a fully-successful build. If any head errored
     # the new tree is incomplete, so keeping the last-good projections is the
     # conservative branch (F7/F9); the next clean build reconciles.
@@ -948,6 +955,61 @@ def _build_heads(
     if guard is not None:
         outcomes.extend(guard.pauses)
     return BatchReport(tuple(outcomes))
+
+
+def _settle_older_folders(
+    config: Config,
+    conn: sqlite3.Connection,
+    heads: list[_Head],
+    options: render.RenderOptions,
+    guard: "archive.RootGuard | None",
+) -> list[ItemOutcome]:
+    """Refresh a session's folders under the projects it has moved on from (#13256).
+
+    A session that changes project directory has one archive folder per project,
+    and side files keep reaching all of them. Only the head's folder was ever
+    checked here, so an older one's manifest went stale and `ccw archive
+    --verify` named it damaged.
+
+    Each folder is rendered from its OWN transcript, never the head's. One that is
+    not on disk is left absent. Only a folder that changed or failed is reported.
+    """
+    from cc_warehouse import archive
+
+    if config.archive_root is None:
+        return []
+    current = {_archive_dir_for(config, head) for head in heads}
+    rows = cast(
+        "list[tuple[str, str, str, str | None, str | None, str]]",
+        conn.execute(
+            head_rank_cte(config)
+            + "SELECT hash, short, label, first_ts, slug, session_uuid FROM ranked"
+            " WHERE displaced = 0 AND rn > 1 AND hidden = 0"
+        ).fetchall(),
+    )
+    outcomes: list[ItemOutcome] = []
+    for row in rows:
+        older = _Head(*row)
+        folder = _archive_dir_for(config, older)
+        if folder is None or folder in current:
+            continue
+
+        def settle(older: _Head = older, folder: Path = folder) -> list[ItemOutcome]:
+            try:
+                jsonl = archive.sole_jsonl(folder)
+                if jsonl is None:
+                    return []
+                data = jsonl.read_bytes()
+                if archive.folder_is_current(folder, store.sha256_hex(data), options):
+                    return []
+                stem = session_stem(older.session_uuid, older.short)
+                held = _mirror(config, older.label, stem, data, options)
+            except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
+                return [ItemOutcome(older.short, "error", describe_failure(exc))]
+            return [ItemOutcome(older.short, "built" if held is None else HELD, held or "")]
+
+        outcomes.extend(settle() if guard is None else guard.run(older.short, settle, _any_error))
+    return outcomes
 
 
 def _any_error(outcomes: list[ItemOutcome]) -> bool:

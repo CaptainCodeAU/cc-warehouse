@@ -480,8 +480,10 @@ def _archive_subagent(
         try:
             parent = archive.parent_uuid_of(data)
             row = conn.execute(
-                "SELECT p.label FROM session s JOIN project p ON p.id = s.project_id"
-                " WHERE s.session_uuid = ? LIMIT 1",
+                # The head's label: a session that changed project has a row under
+                # each, and any other one files this in a folder it left (#13256).
+                build.head_rank_cte(config, one_session=True)
+                + "SELECT label FROM ranked WHERE rn = 1",
                 (parent,),
             ).fetchone()
         finally:
