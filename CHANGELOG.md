@@ -32,7 +32,7 @@ A session whose account-owner lines were removed and that then gained a short tu
 
 `heartbeat.json` and `_heartbeat.json` also say when the sweep began (`started_at`), beside when it ended (`at`).
 
-New, and not switched on: the code that sends a machine's Claude files to one server and takes them in there (`send.py`, `intake.py`). It lists what is new, copies it in batches, checks every file by its hash and answers with a receipt. No command uses it yet, and it works between two local folders only: no network.
+New, and off until `[send]` in the config names a server: `ccw send`. It lists what is new in this machine's Claude folders, copies it in batches with rsync over ssh, and answers yes, no or cannot tell from the server's own receipt. `--all` lists every file, `--dry-run` only counts. A session's end starts a send by itself once one `ccw send --all` has had a yes; the capture hook is unchanged. One alert comes when the server has confirmed nothing for 36 hours, and `ccw doctor` gets one line that never blocks. The part that takes the files in on the server (`intake.py`) has no command yet.
 
 New, and not switched on: the code that compares two archives each night (`compare.py`). Each difference is put under a known harmless kind with its own count, or named as unexplained, and it counts the clean nights in a row. No command uses it yet.
 

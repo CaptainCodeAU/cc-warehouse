@@ -40,6 +40,7 @@ from cc_warehouse import (
     reindex,
     relocate,
     search,
+    sending,
     share,
     status,
     store,
@@ -80,6 +81,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("holds", "of `sha256 TAB path` lines on stdin, print those the archive holds"),
     ("reindex", "rebuild catalog.sqlite from the archive tree alone"),
     ("search", "find sessions by words, across every machine's archive (--update)"),
+    ("send", "send new files to the server, and say if it holds them (--all, --dry-run)"),
     ("version", "print the ccw version"),
 )
 
@@ -470,6 +472,24 @@ def _spawn_render(short: str) -> None:
     try:
         subprocess.Popen(
             [sys.executable, "-m", "cc_warehouse", "render", "--session", f"s:{short}"],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return
+
+
+def _spawn_send() -> None:
+    """Start the send of a session that ended (#11540), detached like `_spawn_render`.
+    Only with a `[send]` table; it decides for itself whether to send now."""
+    try:
+        config = load_config()
+        if config.send is None and config.send_problem is None:
+            return
+        subprocess.Popen(
+            [sys.executable, "-m", "cc_warehouse", "send", "--after-session"],
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -1459,6 +1479,8 @@ def _run_companions(args: Sequence[str]) -> int:
     finally:
         if config is None or config.archive_root is not None:
             _spawn_render(short)
+        # Last, and from here rather than the hook, so the hook's time cannot change.
+        _spawn_send()
 
 
 def _companions_pass(config: Config, short: str, transcript_path: Path) -> int:
@@ -2938,6 +2960,41 @@ def _run_holds(args: Sequence[str]) -> int:
     return 1 if counts.get(holds.ERROR) else 0
 
 
+def _run_send(args: Sequence[str]) -> int:
+    """`ccw send` (#11540): what is new goes to the server, and the answer is yes, no or
+    cannot tell. See `sending.py`."""
+    minutes = sending.WAIT_MINUTES
+    rest = list(args)
+    if "--wait" in rest:
+        at = rest.index("--wait")
+        value = rest[at + 1] if at + 1 < len(rest) else ""
+        if not (value.isascii() and value.isdigit()):
+            print("Error: --wait needs a whole number of minutes", file=sys.stderr)
+            return 2
+        minutes = int(value)
+        del rest[at : at + 2]
+    loose = [
+        one
+        for index, one in enumerate(rest)
+        if not one.startswith("-") and (index == 0 or rest[index - 1] != "--config")
+    ]
+    if loose:
+        print(f"Error: send takes no {loose[0]!r}", file=sys.stderr)
+        return 2
+    config = _load(args)
+    if "--after-session" in rest:
+        sending.after_session(config)
+        return 0
+    full = "--all" in rest
+    if "--dry-run" in rest:
+        answer = sending.dry_run(config, full=full)
+    else:
+        answer = sending.run(config, full=full, wait_minutes=minutes)
+    where = sys.stderr if answer.code == sending.OFF else sys.stdout
+    print("\n".join(answer.lines), file=where)
+    return answer.code
+
+
 def _run_reindex(args: Sequence[str]) -> int:
     """`ccw reindex [--from DIR] [--to DIR] [--dry-run]` (ticket 27, slice 27.1).
 
@@ -3606,6 +3663,17 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         ),
         False,
     ),
+    "send": (
+        (
+            ("(no options)", "send what is new; does nothing without a [send] table"),
+            ("--all", "read and list every file, not only new ones; at any time of day"),
+            ("--dry-run", "counts only; contacts nothing and writes NOTHING"),
+            ("--wait MINUTES", f"how long to ask for the receipt (default {sending.WAIT_MINUTES})"),
+            ("--after-session", "what a session's end starts: sends, and does not wait"),
+            ("(exit code)", "0 yes, 1 no, 2 off or wrong use, 3 cannot tell: treat it as no"),
+        ),
+        False,
+    ),
     "version": ((("(no options)", "print the ccw version"),), False),
 }
 
@@ -3830,6 +3898,8 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_relocate(args)
     if verb == "search":
         return _run_search(args[1:])
+    if verb == "send":
+        return _run_send(args[1:])
     # Unknown leading arg: a usage error, never a default-verb dispatch
     # (SPEC 2 DROP; test_unknown_verb_is_a_usage_error_not_a_dispatch).
     print(f"Error: unknown verb {verb!r}", file=sys.stderr)

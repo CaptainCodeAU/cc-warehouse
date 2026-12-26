@@ -18,13 +18,16 @@ subagent_projections (ticket 28.11, 2026-09-09), and the
 chrome keys html_width html_font html_turns details html_dates, the
 truncation cap tool_output_max_chars, and thinking_withheld (ticket 20, 2026-08-02);
 [share] redact_patterns; [relocate] roots; [import] inbox;
+[send] to key port key_provider not_between (#11540, 2026-12-26);
 [[notify.webhook]] name url events template; [project.<id>.<table>] overrides.
 """
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import time
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -139,6 +142,25 @@ class SearchRoot:
     machine: str
     path: Path
     mount: str | None = None
+
+
+@dataclass(frozen=True)
+class SendTarget:
+    """The server `ccw send` sends to (#11540, `[send]`), and the key that opens it."""
+
+    to: str
+    key: Path
+    port: int | None = None
+    # A key in a Mac's Secure Enclave needs the library that reaches it named.
+    key_provider: str | None = None
+    # When no send may run unless a person typed `--all`; local time, end not included.
+    not_between: tuple[time, time] | None = None
+
+    def quiet_at(self, at: time) -> bool:
+        if self.not_between is None:
+            return False
+        start, end = self.not_between
+        return start <= at < end if start < end else at >= start or at < end
 
 
 @dataclass(frozen=True)
@@ -298,6 +320,10 @@ class Config:
     # `[search.roots.<machine>]` tables, in file order (#8549). Empty means "this
     # machine's own archive_root, named by its host name", decided in search.py.
     search_roots: tuple[SearchRoot, ...] = ()
+    # Where `ccw send` sends. None is off, the default: then nothing is ever sent.
+    send: SendTarget | None = None
+    # Why a `[send]` table that is there cannot be used; it is in config_errors too.
+    send_problem: str | None = None
     # Config files that EXIST but could not be read or parsed, and key-shape problems.
     # load_config stays best-effort (R5) so a capture never fails on a broken config;
     # apply-class commands consult this and refuse rather than treat a typo as "nothing
@@ -659,6 +685,10 @@ def load_config(
     if archive_root is not None and (overlap := layout_problem(archive_root, root)):
         problems.append(overlap)
 
+    target, send_problem = _send_target(merged)
+    if send_problem is not None:
+        problems.append(send_problem)
+
     return Config(
         root=root,
         # Top-level like `root`, because it is a property of the WAREHOUSE
@@ -739,9 +769,53 @@ def load_config(
         redact_patterns=redact_patterns,
         relocate_roots=relocate_roots,
         search_roots=_search_roots(merged, problems),
+        send=target,
+        send_problem=send_problem,
         config_errors=tuple(problems),
         inbox=Path(inbox_raw) if inbox_raw is not None else None,
     )
+
+
+_SEND_KEYS = frozenset({"to", "key", "port", "key_provider", "not_between"})
+_SEND_TO = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?")
+
+
+def _send_target(merged: Mapping[str, object]) -> tuple[SendTarget | None, str | None]:
+    """`[send]`: no table is off. A table that cannot be used sends nothing and says
+    why, so a typo is never read as "off". rsync takes its ssh command as one line cut
+    at the spaces, so no value may hold one."""
+    raw = merged.get("send")
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "[send] is not a table"
+    table = cast(dict[str, object], raw)
+    unknown = sorted(set(table) - _SEND_KEYS)
+    if unknown:
+        return None, f"[send] has a key ccw does not know: {', '.join(unknown)}"
+    to, port, provider = table.get("to"), table.get("port"), table.get("key_provider")
+    if not isinstance(to, str) or not _SEND_TO.fullmatch(to):
+        return None, "[send].to must name a server, as LOGIN@HOST"
+    key_raw = table.get("key")
+    key = Path(key_raw).expanduser() if isinstance(key_raw, str) and key_raw else None
+    if key is None or not key.is_absolute() or len(str(key).split()) != 1:
+        return None, "[send].key must be the whole path of a key file, with no space in it"
+    if port is not None and (
+        isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535
+    ):
+        return None, "[send].port must be a port number"
+    if provider is not None and (not isinstance(provider, str) or len(provider.split()) != 1):
+        return None, "[send].key_provider must be a path with no space in it"
+    window = None
+    if (between := table.get("not_between")) is not None:
+        try:
+            first, last = str(between).split("-")
+            window = (time.fromisoformat(first), time.fromisoformat(last))
+        except ValueError:
+            window = None
+        if window is None or window[0] == window[1]:
+            return None, '[send].not_between must be two times, as "05:00-09:00"'
+    return SendTarget(to, key, port, provider, window), None
 
 
 def _search_roots(merged: Mapping[str, object], problems: list[str]) -> tuple[SearchRoot, ...]:

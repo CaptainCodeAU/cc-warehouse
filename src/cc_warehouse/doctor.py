@@ -39,6 +39,7 @@ from cc_warehouse import (
     parser,
     reconcile,
     registry,
+    sending,
     status,
     store,
     sweep,
@@ -2224,6 +2225,11 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
             blocking=False,
         )
     )
+
+    # #11540: only on a machine that sends; never blocking, whatever it says.
+    sent = sending.doctor_line(config)
+    if sent is not None:
+        checks.append(Check("send", *sent, blocking=False))
 
     # W-20260929-A84: which locks some process holds right now (kernel flocks,
     # probed without taking them). Informational, never blocking. It exists

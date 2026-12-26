@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -66,7 +66,7 @@ class World:
         path.write_bytes(data)
         return path
 
-    def send(self, *, full: bool = False, moving: bool = False, **limits: int) -> send.Sent:
+    def send(self, *, full: bool = False, moving: bool = False, **limits: Any) -> send.Sent:
         """One send. Whatever happens in it, the source is as it was: same names,
         sizes, dates and bytes (`moving`: the test itself changes it meanwhile)."""
         before = source_state(self.home)

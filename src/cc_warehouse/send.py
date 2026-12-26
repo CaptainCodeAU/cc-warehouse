@@ -8,8 +8,8 @@ The machine's own note (`sent.json`) says what a receipt confirmed, so a daily
 send can leave it out. It holds nothing that matters: without it everything is
 sent again, and a full send reads and hashes every file whatever the note says.
 
-READ-ONLY toward the source, always. The drop folder is a plain folder here; the
-network copy takes the place of `_copy_files` later.
+READ-ONLY toward the source, always. How the files travel is a `Drop`: a plain folder
+(`Folder`, here) or the server over the network (`transport.Server`).
 """
 
 import errno
@@ -22,11 +22,11 @@ import stat
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 from cc_warehouse import archive, external, store
 
@@ -132,6 +132,10 @@ class Busy(Exception):
     """Another run of the same kind holds the lock."""
 
 
+class CutShort(Exception):
+    """`go_on` said no before a batch. The batches before it stand."""
+
+
 @dataclass(frozen=True)
 class Home:
     """A Claude home, and the plain name it has on the server."""
@@ -169,6 +173,10 @@ class BatchList:
     files: tuple[Listed, ...]
     not_sent: tuple[NotSent, ...] = ()
     unknown: tuple[str, ...] = ()
+    # When its send began, and which batch of how many this one is.
+    began: str = ""
+    number: int = 1
+    of: int = 1
 
     def to_bytes(self) -> bytes:
         return json.dumps({"format": FORMAT, **asdict(self)}, indent=1).encode("ascii")
@@ -242,6 +250,9 @@ def read_list(data: bytes) -> BatchList:
         files=tuple(_listed(one) for one in as_rows(row.get("files"))),
         not_sent=tuple(_not_sent(one) for one in as_rows(row.get("not_sent"))),
         unknown=tuple(as_text(one) for one in as_rows(row.get("unknown"))),
+        began=as_text(row.get("began", "")),
+        number=as_number(row.get("number", 1)),
+        of=as_number(row.get("of", 1)),
     )
 
 
@@ -312,6 +323,11 @@ def _save_note(note_root: Path, note: _Note) -> None:
     store.atomic_write(note_root / NOTE_FILE, json.dumps(row).encode("ascii"))
 
 
+def waiting(note_root: Path) -> dict[str, str]:
+    """The batches that were sent and have no receipt yet: name, sha256 of the list."""
+    return {name: one.list_sha256 for name, one in _load_note(note_root).waiting.items()}
+
+
 def _settle(note: _Note, receipt: bytes | None) -> None:
     """Move what the server says it holds from waiting to confirmed, and give up on
     a batch it has said nothing about for too long. Anything it does not hold is
@@ -340,6 +356,19 @@ def _settle(note: _Note, receipt: bytes | None) -> None:
     for batch, sent in list(note.waiting.items()):
         if abs(now() - sent.made) >= WAITING_LIMIT:
             del note.waiting[batch]
+
+
+def settle(note_root: Path, receipt: bytes) -> None:
+    """Take a receipt into the note now, so the next send does not hear it as news. A
+    send that is running does it itself."""
+    if not store.acquire_lock(note_root, LOCK):
+        return
+    try:
+        note = _load_note(note_root)
+        _settle(note, receipt)
+        _save_note(note_root, note)
+    finally:
+        store.release_lock(note_root, LOCK)
 
 
 # --- 1. list ---------------------------------------------------------------------------
@@ -620,33 +649,60 @@ def _copy(home: Home, one: Listed, batch: Path) -> str | None:
     return None
 
 
-def _copy_files(homes: Mapping[str, Home], files: Iterable[Listed], batch: Path) -> list[NotSent]:
-    """The whole copy step of one batch: put these files under its files/ folder, and
-    name each one that could not be read. The one place that knows how files travel."""
-    left: list[NotSent] = []
-    for one in files:
-        why = _copy(homes[one.path.partition("/")[0]], one, batch)
-        if why:
-            left.append(NotSent(one.path, why))
-    return left
+class Drop(Protocol):
+    """Where batches go: the one place that knows how files travel. Both raise when the
+    place cannot take them; then the batch has no list, and is not used."""
+
+    def copy(
+        self, batch: str, homes: Mapping[str, Home], files: Sequence[Listed]
+    ) -> list[NotSent]:
+        """Put these files under the batch's files/ folder, and name each one left out."""
+        ...
+
+    def finish(self, batch: str, data: bytes) -> None:
+        """Write the batch's list: the very last write. From here on it is the server's."""
+        ...
+
+
+@dataclass(frozen=True)
+class Folder:
+    """A drop folder on this machine."""
+
+    path: Path
+
+    def copy(
+        self, batch: str, homes: Mapping[str, Home], files: Sequence[Listed]
+    ) -> list[NotSent]:
+        place = self.path / batch
+        place.mkdir(parents=True)
+        left: list[NotSent] = []
+        for one in files:
+            why = _copy(homes[one.path.partition("/")[0]], one, place)
+            if why:
+                left.append(NotSent(one.path, why))
+        return left
+
+    def finish(self, batch: str, data: bytes) -> None:
+        store.atomic_write(self.path / batch / LIST_FILE, data)
 
 
 def _send_batch(
     homes: Mapping[str, Home],
-    drop: Path,
+    drop: Drop,
     files: Sequence[Listed],
     new: frozenset[str],
     *,
     full: bool,
     not_sent: Sequence[NotSent],
     unknown: tuple[str, ...],
+    began: str,
+    number: int,
+    of: int,
 ) -> tuple[BatchList, _Waiting, int]:
     at = now()
     name = _batch_name(at)
-    batch = drop / name
-    batch.mkdir(parents=True)
     to_copy = [one for one in files if one.path in new]
-    left = _copy_files(homes, to_copy, batch)
+    left = drop.copy(name, homes, to_copy)
     gone = {one.path for one in left}
     made = BatchList(
         batch=name,
@@ -655,10 +711,12 @@ def _send_batch(
         files=tuple(one for one in files if one.path not in gone),
         not_sent=(*not_sent, *left),
         unknown=unknown,
+        began=began,
+        number=number,
+        of=of,
     )
     data = made.to_bytes()
-    # The very last write: from here on the batch is the server's.
-    store.atomic_write(batch / LIST_FILE, data)
+    drop.finish(name, data)
     waiting = _Waiting(store.sha256_hex(data), at, {one.path: one for one in made.files})
     return made, waiting, len(to_copy) - len(left)
 
@@ -670,9 +728,37 @@ def _wait_for_lock(note_root: Path, wait_seconds: float) -> None:
             raise Busy(f"another send is still running after {wait_seconds:.0f} s")
 
 
+def _new(note: _Note, files: Iterable[Listed]) -> frozenset[str]:
+    return frozenset(
+        one.path
+        for one in files
+        if (known := note.known(one.path)) is None or known.sha256 != one.sha256
+    )
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What a send would do now."""
+
+    listed: int
+    copied: int
+    size: int
+    not_sent: tuple[NotSent, ...]
+
+
+def plan(homes: Sequence[Home], note_root: Path, *, full: bool = False) -> Plan:
+    """What `send` would list and copy. Writes nothing, and takes no lock."""
+    note = _load_note(note_root)
+    not_sent: list[NotSent] = []
+    files = [one for home in homes for one in _list_home(home, note, full, not_sent)]
+    new = _new(note, files)
+    size = sum(one.size for one in files if one.path in new)
+    return Plan(len(files), len(new), size, tuple(not_sent))
+
+
 def send(
     homes: Sequence[Home],
-    drop: Path,
+    drop: Path | Drop,
     note_root: Path,
     *,
     receipt: bytes | None,
@@ -680,19 +766,23 @@ def send(
     max_bytes: int = MAX_BATCH_BYTES,
     max_files: int = MAX_BATCH_FILES,
     wait_seconds: float = 3600,
+    go_on: Callable[[], bool] = lambda: True,
 ) -> Sent:
-    """One send. `receipt` is the server's last word (`intake.receipt_bytes`), or
-    None when it said nothing. A full send lists every file, read again, and copies
-    each one whose hash was not sent before.
+    """One send, to a folder or to a `Drop`. `receipt` is the server's last word
+    (`intake.receipt_bytes`), or None when it said nothing. A full send lists every
+    file, read again, and copies each one whose hash was not sent before.
 
-    Raises Busy when another send does not end in time, and OSError when the drop
-    folder cannot be written: the unfinished batch has no list, so it is not used.
+    Raises Busy when another send does not end in time, CutShort when `go_on` says no
+    before a batch, and what the drop raises when it cannot be written (OSError for a
+    folder): the unfinished batch has no list, so it is not used.
     """
+    place = Folder(drop) if isinstance(drop, Path) else drop
     by_name = {home.name: home for home in homes}
     if len(by_name) != len(homes):
         raise ValueError("two homes have one name")
     _wait_for_lock(note_root, wait_seconds)
     try:
+        began = utc_now()
         note = _load_note(note_root)
         _settle(note, receipt)
         not_sent: list[NotSent] = []
@@ -700,31 +790,33 @@ def send(
         unknown = tuple(
             name for home in homes for name in _unknown(home) if name not in note.told
         )
-        new = frozenset(
-            one.path
-            for one in files
-            if (known := note.known(one.path)) is None or known.sha256 != one.sha256
-        )
+        new = _new(note, files)
         if full:
             there = {one.path for one in files}
             note.confirmed = {k: v for k, v in note.confirmed.items() if k in there}
         done: list[BatchList] = []
         copied = 0
-        for index, part in enumerate(_cut(files, new, max_bytes, max_files)):
-            first = index == 0
-            made, waiting, count = _send_batch(
+        parts = _cut(files, new, max_bytes, max_files)
+        for number, part in enumerate(parts, 1):
+            first = number == 1
+            if not go_on():
+                raise CutShort(f"stopped before batch {number} of {len(parts)}")
+            made, waits, count = _send_batch(
                 by_name,
-                drop,
+                place,
                 part,
                 new,
                 full=full,
                 not_sent=not_sent if first else (),
                 unknown=unknown if first else (),
+                began=began,
+                number=number,
+                of=len(parts),
             )
             done.append(made)
             copied += count
             # After the list, never before: a batch the note waits on was sent.
-            note.waiting[made.batch] = waiting
+            note.waiting[made.batch] = waits
             note.told.update(made.unknown)
             _save_note(note_root, note)
     finally:

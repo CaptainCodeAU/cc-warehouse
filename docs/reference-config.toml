@@ -205,6 +205,19 @@
 # path = "/Volumes/other-box-view"
 # mount = "smb://user@fileserver.example/other-box-view"
 
+# `ccw send` (#11540): send this machine's Claude files to one server, over ssh. With no
+# [send] table sending is off, and nothing about it runs. `to` and `key` are required.
+# No value may hold a space, and no ssh config file or ssh agent is used. Put the real
+# host and key here, in your own config, never in a repo.
+# [send]
+# to = "someone@server.example"
+# key = "~/.ssh/key-for-the-server"
+# port = 22
+# The library that reaches a key held in the Mac's Secure Enclave.
+# key_provider = "/usr/lib/ssh-keychain.dylib"
+# When nothing is sent, unless you type `ccw send --all` (local time).
+# not_between = "05:00-09:00"
+
 # Per-project overrides. <id> is the STABLE registry id (see `ccw project show`),
 # never a label - a renamed project keeps the same id. Any [render]/[notify]/etc
 # table can be overridden per project this way; only the keys you name change,

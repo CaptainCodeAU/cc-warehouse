@@ -1116,8 +1116,8 @@ def test_doctor_knows_every_batch_lock_the_code_takes() -> None:
     # root, so doctor must not read it as a batch writer.
     # send.py and intake.py (#11540, 26 Dec 2026): `send` locks a machine's own note
     # folder and `intake` the server's folder for one machine, never a warehouse or
-    # archive root.
-    short = {"archive-owed", "search", "send", "intake"}
+    # archive root. sending.py: `send-ends`, held by the send a session's end starts.
+    short = {"archive-owed", "search", "send", "send-ends", "intake"}
     assert short <= batch, batch
     batch -= short
     assert batch == {"sweep", "build", "import", "migrate", "relocate", "archive"}, batch

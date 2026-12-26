@@ -269,6 +269,7 @@ emit plus the hardening rules from SPEC section 7.
 | `ccw holds` | read-only: of the `sha256 TAB path` lines on stdin, print back unchanged those whose source file AND archived copy were both read in full in this call and both hash to the sum. Never asks the catalog or a manifest. Counts on stderr; exit 1 when a file could not be read or a line is malformed, 2 when the archive is not proven or cannot be listed (section 15, 2026-12-25) |
 | `ccw reindex` | rebuild `catalog.sqlite` from the archive tree ALONE, which is what makes "the catalog is a disposable index" (section 15, 2026-08-02) a demonstrable property rather than a claim. `--from DIR` (default `archive_root`), `--to DIR` (default the warehouse root, so a rebuild can be proved beside a live one), `--dry-run` rehearses and writes NOTHING. Staged as a tmp FILE and moved with `os.replace` (R2). REFUSES a tree with no session folders. REPORTS what a tree cannot give back: `capture_event` history, superseded versions (a folder is keyed by uuid, so it holds one copy), and every project whose `project.json` is missing or unreadable (section 15, 2026-08-05, ticket 27.1) |
 | `ccw version` | version (also `-v`) |
+| `ccw send [--all] [--dry-run] [--wait MINUTES]` | send this machine's Claude files to the one server and answer from its receipt (#11540, stage 2; section 15, 2026-12-26). Off until `[send]` names a server. Exit 0 yes, 1 no, 2 off or wrong use, 3 cannot tell. `--after-session` is what a session's end starts |
 | v1.1: `ccw search`; v1.2: `ccw mcp` | per BRAINSTORM cut (`ccw import` landed early, 2026-08-04, ticket 25.4: the data it rescues exists in one place and `~/.claude` is scheduled to go) |
 
 Errors print `Error: <msg>` to stderr, exit 1 (SPEC's CLI contract). No default-verb
@@ -3146,3 +3147,30 @@ cannot be read the night is not clean, because a loss could not be told.
 **Bounds.** Files are hashed a block at a time and copies are compared a line at a time from
 disk. It writes to neither archive. Tests: `tests/test_compare_kinds.py`,
 `tests/test_compare_night.py`.
+||||||| parent of 8dcfa92 (feat(send): ccw send, the way to the one server, off until it is named (#11540))
+
+
+### 2026-12-26 - `ccw send`: the way to the server, off until it is named
+
+Record: cc-warehouse #11540, stage 2. The server's own side is `intake.py`; the gate it is
+behind belongs to the machines' project.
+
+**Off is the default.** With no `[send]` table nothing is sent, started or said. A table that
+cannot be used is not "off": every try fails, and the 36-hour alert counts it.
+
+**A yes comes only from the receipt.** rsync's exit 0 proves nothing. The receipt must name
+the batch and the hash of its list, and a yes covers every batch that still waits. Anything
+unread on this machine makes it a no; silence makes it "cannot tell", which is to be read as
+a no.
+
+**The capture hook is untouched.** The detached companions child starts the send last, after
+the render child, so no failure of a send can reach capture. Ends that come together make one
+send. None is made until one `--all` has had a yes: the first send is large, and its hour is
+chosen by a person.
+
+**`ssh_relay.py`.** A Mac's own rsync asks for `--relative`, and the server's checker knows
+only `-R`. The relay changes that one word and passes every other on as it came.
+
+**What is told.** `send-state.json` and every alert hold times and counts, never a path or a
+host; an error's own text goes to `logs/capture.jsonl` only. `ccw doctor` gets one line that
+never blocks, and only where `[send]` is set. Tests: `tests/test_send_*.py`.
