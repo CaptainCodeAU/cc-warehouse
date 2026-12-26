@@ -3482,8 +3482,9 @@ ROOT_WAIT_CAP_SECONDS = 15 * 60.0
 ROOT_PAUSED = "archive-root-paused"
 ROOT_LOST = "archive-root-lost"
 # What a network drive that is still there answers now and then: 5 I/O error, 22 invalid
-# argument, 57 socket not connected (macOS numbers).
-_DRIVE_HICCUP = re.compile(r"\[Errno (?:5|22|57)\]")
+# argument, 57 socket not connected (macOS numbers). Never ccw's own finding that an
+# archived copy is damaged, which carries a 5 too: another try cannot change it.
+_DRIVE_HICCUP = re.compile(r"\A(?!.*ArchivedCopyDiffers).*\[Errno (?:5|22|57)\]", re.DOTALL)
 
 # The two injection points, so a test swaps the clock instead of sleeping for
 # fifteen real minutes. Read at call time, never bound as defaults.
