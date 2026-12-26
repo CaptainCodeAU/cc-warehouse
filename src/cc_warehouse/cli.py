@@ -2787,6 +2787,9 @@ def _run_archive(args: Sequence[str]) -> int:
         except archive.ArchiveRootRefused as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
+        except OSError as exc:
+            print(f"Error: {target} could not be marked: {exc}", file=sys.stderr)
+            return 1
         verb = "marked" if wrote else "already marked"
         print(f"archive: {target} {verb} as the archive root for {zone}")
         return 0

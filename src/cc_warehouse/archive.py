@@ -383,8 +383,8 @@ def write_subagent(
     `description`). Losing it leaves folders nobody can tell apart.
 
     When the parent's folder does not exist the transcript is NOT dropped and NOT
-    silently attached to something else: it goes to `<label>/_orphaned-subagents/`
-    with a note naming the parent it is waiting for.
+    silently attached to something else: it goes to
+    `_orphaned-subagents/<label>/` with a note naming the parent it is waiting for.
 
     Same replace-if-larger rule as write_session_folder (R1 as amended): a larger
     payload replaces, a smaller one is refused, and EQUAL size is never assumed to

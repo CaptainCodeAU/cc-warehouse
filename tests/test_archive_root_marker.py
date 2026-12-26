@@ -508,6 +508,41 @@ def test_capture_with_the_vault_stores_it_and_logs_the_refusal(tmp_path: Path) -
     assert refusals[0]["status"] == "error"
 
 
+def test_capture_with_the_vault_logs_an_archive_write_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The root is proven and the write itself fails, such as a full drive (#8556)."""
+    target = tmp_path / "archive"
+    archive.init_root(target, ZONE)
+    config = config_for(tmp_path, target, keep_objects=True)
+    transcript = place_transcript(tmp_path)
+
+    def full(*_a: object, **_k: object) -> Path:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(archive, "write_source", full)
+    result = capture.capture_transcript(config, transcript, session_id=UUID_A, cwd=None)
+    assert result.action == "stored"
+    said = [str(row.get("message", "")) for row in capture_log(config.root)]
+    assert any("archive write failed" in one and "no space left" in one for one in said), said
+
+
+def test_init_that_cannot_write_says_so_in_one_line(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ended in a raw traceback (#8556)."""
+    target = tmp_path / "archive"
+    configure(ccw_env, target)
+
+    def denied(*_a: object) -> bool:
+        raise PermissionError("Permission denied")
+
+    monkeypatch.setattr(archive, "init_root", denied)
+    result = run_cli(["archive", "--to", str(target), "--init"])
+    assert result.code == 1
+    assert "could not be marked" in result.err
+
+
 def test_the_companions_child_writes_nothing_into_an_unmarked_root(tmp_path: Path) -> None:
     """`archive_companions` is the detached companions child's whole body. With
     the parent refused, a sub-agent would otherwise land in `_orphaned-subagents`

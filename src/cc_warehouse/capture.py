@@ -114,13 +114,14 @@ def _log_stage_failure(config: Config, digest: str, stage: str, exc: Exception) 
         return
 
 
-def _log_root_refusal(config: Config, digest: str, exc: Exception) -> None:
-    """The only trace of an `archive_root` refusal on the vault-on path (ticket 44a).
+def _log_archive_refusal(config: Config, digest: str, how: str, exc: Exception) -> None:
+    """The only trace of an archive write refused (ticket 44a) or failed (#8556) on the
+    vault-on path.
 
-    With `keep_objects` true the vault already holds the session, so the refusal
-    is not re-raised; without this line the archive would quietly stop growing.
+    With `keep_objects` true the vault already holds the session, so neither is
+    re-raised; without this line the archive would quietly stop growing.
     A separate line from `_log_stage_failure` because that one says the archive
-    write SUCCEEDED, and here it never ran. Best-effort, like every sink."""
+    write SUCCEEDED, and here it did not. Best-effort, like every sink."""
     try:
         notify.append_log(
             config,
@@ -129,7 +130,7 @@ def _log_root_refusal(config: Config, digest: str, exc: Exception) -> None:
                 "status": "error",
                 "session": digest,
                 "project": None,
-                "message": f"archive write refused, the vault holds the session: {exc}",
+                "message": f"archive write {how}, the vault holds the session: {exc}",
                 "elapsed_ms": None,
             },
         )
@@ -356,7 +357,7 @@ def _archive_source(
     except archive.ArchiveRootRefused as exc:
         if not config.keep_objects:
             raise
-        _log_root_refusal(config, store.sha256_hex(data), exc)
+        _log_archive_refusal(config, store.sha256_hex(data), "refused", exc)
         return True
     try:
         row = conn.execute(
@@ -371,9 +372,10 @@ def _archive_source(
             warehouse_root=config.root,
             fallback_stem=stem,
         )
-    except Exception:
+    except Exception as exc:
         if not config.keep_objects:
             raise
+        _log_archive_refusal(config, store.sha256_hex(data), "failed", exc)
         # The vault holds it; the archive does not yet. The sweep's
         # pre-filter will skip this hash, so only the owed record makes the
         # next sweep build it (archive.OWED_FILE).
