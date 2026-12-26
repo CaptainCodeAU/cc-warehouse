@@ -51,6 +51,7 @@ class ReindexReport:
     """What a rebuild found, including everything it could not restore."""
 
     projects: int = 0
+    new_ids: int = 0  # projects the replaced catalog did not know
     aliases: int = 0
     sessions: int = 0
     sidecar_missing: list[str] = field(default_factory=lambda: cast(list[str], []))
@@ -86,8 +87,35 @@ def _label_dirs(archive_root: Path) -> list[Path]:
     )
 
 
+def _former_ids(target_root: Path) -> dict[str, int]:
+    """Label to project id in the catalog this rebuild replaces, or {} with none to read.
+
+    A project's own settings are keyed on its id (`[project.<id>]`, DESIGN 8), and the
+    archive does not record ids. So a rebuild keeps the ones the old catalog knows, or
+    one project's settings would quietly apply to another (#1664)."""
+    path = target_root / _CATALOG
+    if not path.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            # The last row wins below: a live project before a retired one, then the oldest.
+            rows = conn.execute(
+                "SELECT label, id FROM project ORDER BY retired DESC, id DESC"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}  # damaged: the usual reason to rebuild
+    return {str(label): int(number) for label, number in rows}
+
+
 def _project_rows(
-    conn: sqlite3.Connection, archive_root: Path, now: str, report: ReindexReport
+    conn: sqlite3.Connection,
+    archive_root: Path,
+    now: str,
+    report: ReindexReport,
+    former: dict[str, int],
 ) -> dict[str, int]:
     """A project row per label FOLDER, and every alias the sidecars still carry.
 
@@ -104,6 +132,7 @@ def _project_rows(
         for record in archive.read_projects(archive_root)
     }
     ids: dict[str, int] = {}
+    free = max(former.values(), default=0) + 1
     for label_dir in _label_dirs(archive_root):
         record = records.get(label_dir.name)
         if record is None:
@@ -114,12 +143,16 @@ def _project_rows(
                 report.sidecar_missing.append(label_dir.name)
         else:
             label, aliases = record.label, record.aliases
+        # `pop`: two folders never share an id, whatever their sidecars say.
+        project_id = former.pop(label, 0)
+        if not project_id:
+            project_id, free = free, free + 1
+            report.new_ids += 1
         with catalog.writing(conn):
-            row = conn.execute(
-                "INSERT INTO project (label, created_at) VALUES (?, ?) RETURNING id",
-                (label, now),
-            ).fetchone()
-            project_id = cast(int, cast("tuple[object, ...]", row)[0])
+            conn.execute(
+                "INSERT INTO project (id, label, created_at) VALUES (?, ?, ?)",
+                (project_id, label, now),
+            )
             for alias in aliases:
                 # A path/kind pair is UNIQUE in the schema, so a sidecar that
                 # names the same alias twice must not abort the whole rebuild.
@@ -249,7 +282,7 @@ def rebuild(archive_root: Path, target_root: Path, dry_run: bool = False) -> Rei
     store.atomic_write(staging, b"")
     conn = catalog.open_catalog_at(staging)
     try:
-        ids = _project_rows(conn, archive_root, now, report)
+        ids = _project_rows(conn, archive_root, now, report, _former_ids(target_root))
         pending = _pending_sessions(archive_root, ids, report)
         # Oldest first: see the module docstring on ticket 29 mechanism 1.
         for item in sorted(pending, key=lambda p: (p.sort_key, p.directory.name)):

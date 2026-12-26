@@ -3189,3 +3189,14 @@ although the ranking says otherwise. `build.head_rank_cte` puts the newest such 
 size as before. `last_ts` alone cannot decide: a later copy that LACKS a line is still refused.
 An ordinary capture reads nothing extra: the file is hashed only when the ranking calls the new
 version displaced and the archived file is not larger than it. Tests: `tests/test_stored_head.py`.
+
+### 2026-12-26 - a rebuilt catalog keeps the project ids it can read
+
+`ccw reindex` numbered the projects afresh, in the order of their folder names, while a
+project's own settings are keyed on its id (`[project.<id>]`, section 8). One new project
+folder was enough to give every later one its neighbour's settings (#1664).
+
+The archive does not record ids, and it stays the only source of what is restored. A rebuild
+now takes each project's id from the catalog it replaces, when that can be read, and gives a
+project it does not know the next free number. With no old catalog, or a damaged one, every id
+is new. Each new id is counted in the report, with a line saying which settings to check.

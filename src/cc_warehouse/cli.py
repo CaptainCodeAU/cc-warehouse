@@ -3289,6 +3289,12 @@ def _run_reindex(args: Sequence[str]) -> int:
         " archive folder holds one copy per session uuid, so superseded versions"
         " are not restored either"
     )
+    if report.new_ids:
+        print(
+            f"reindex: {report.new_ids} project(s) got a new id, not known to a catalog"
+            " here before: check any [project.<id>] settings in config.toml"
+            " against `ccw project list`"
+        )
     print(f"{report.summary()}{' (dry run, nothing written)' if dry_run else ''}")
     if dry_run:
         print(f"reindex: would write {target / 'catalog.sqlite'}")

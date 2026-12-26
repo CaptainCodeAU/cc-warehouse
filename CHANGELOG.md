@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+`ccw reindex` keeps each project's id from the catalog it replaces, since a project's own settings are keyed on it, and says how many projects got a new one.
+
 A save that finds the catalog busy at its first steps tries 3 times, as its last steps already did, instead of leaving the session for the next sweep.
 
 `ccw sweep --dry-run` (and `--ended --dry-run`) gives the refusal a real run would give when the archive folder is missing or not marked, and exits 1, instead of listing what would be stored.

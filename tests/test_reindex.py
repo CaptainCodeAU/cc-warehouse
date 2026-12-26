@@ -201,6 +201,44 @@ def test_reindex_is_idempotent(ccw_env: dict[str, str], tmp_path: Path) -> None:
     assert rows(ccw_env, "SELECT label FROM project ORDER BY label") == projects_once
 
 
+def test_a_rebuild_keeps_each_projects_id(ccw_env: dict[str, str], tmp_path: Path) -> None:
+    """#1664: a project's own settings are keyed on its id, so new numbers would give
+    one project another's. The folders are read by name, not in the order of the ids."""
+    archive_dir = populated(ccw_env, tmp_path)
+    conn = sqlite3.connect(catalog_path(ccw_env))
+    with conn:
+        labels = [r[0] for r in conn.execute("SELECT label FROM project ORDER BY label")]
+        conn.execute("DELETE FROM session")
+        conn.execute("DELETE FROM project_alias")
+        conn.execute("DELETE FROM project")
+        conn.executemany(
+            "INSERT INTO project (id, label, created_at, retired) VALUES (?, ?, 'x', ?)",
+            # The first label is unknown to the old catalog; the second was made twice.
+            [(3, labels[1], 1), (7, labels[1], 0), (9, "gone", 0)],
+        )
+    conn.close()
+    assert len(labels) == 2
+
+    result = run_ccw(["reindex", "--from", str(archive_dir)], ccw_env)
+
+    assert result.code == 0, result.err
+    after = dict(cast("list[tuple[str, int]]", rows(ccw_env, "SELECT label, id FROM project")))
+    assert after == {labels[1]: 7, labels[0]: 10}
+    assert "1 project(s) got a new id" in result.out
+    owners = "SELECT DISTINCT project_id FROM session ORDER BY project_id"
+    assert column(ccw_env, owners) == ["7", "10"]
+
+
+def test_a_damaged_catalog_can_still_be_rebuilt(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    archive_dir = populated(ccw_env, tmp_path)
+    catalog_path(ccw_env).write_bytes(b"not a database, not at all, no")
+    result = run_ccw(["reindex", "--from", str(archive_dir)], ccw_env)
+    assert result.code == 0, result.err
+    assert "2 project(s) got a new id" in result.out
+
+
 # ---------------------------------------------------------------------------
 # Degraded trees: skip, name it, carry on (R5 / R10)
 # ---------------------------------------------------------------------------
