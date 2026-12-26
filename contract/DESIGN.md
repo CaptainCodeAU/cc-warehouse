@@ -3083,3 +3083,24 @@ It is the third function in the fence's `SIZE_EQUALITY_SANCTIONED`. Hashing inst
 bytes changed behind the same size and date are found there. The server (`intake.py`) never
 asks it: a file is held only when its bytes were read and hashed there. Tests:
 `tests/test_send_batch.py`, `tests/test_intake_batch.py`.
+
+### 2026-12-26 - a smaller copy that says more takes the place
+
+Record: cc-warehouse #11540, found by the review of the nightly compare's design.
+
+**The fault.** "The larger copy wins" stands for "the copy that says more wins", and the two
+part company in one case: claude-switcher takes the account-owner lines out of a transcript,
+and the session then gains a turn shorter than what was taken out. The file is smaller and
+newer, so both writers refused it, and the new turn was in no archive until the file outgrew
+the old copy.
+
+**The rule, narrowed not replaced.** A copy of the same size or smaller takes the place when
+it has every line of the held one, account-owner lines aside, and at least one more
+(`owner_lines.grew_after_trimming`). A copy that brings nothing new, or lacks any other line,
+is refused and recorded as before. The owner lines go from the archived copy then, as they
+already did whenever a trimmed session grew past the old size.
+
+**No session was found that lost a turn.** The catalog has 12 sessions whose newest version
+is smaller than an older one. None is a turn: each small copy has no dates of its own, the
+shape of a workflow journal (#13052), and the one matched by size to its file is one.
+Tests: `tests/test_trimmed_then_grown.py`.

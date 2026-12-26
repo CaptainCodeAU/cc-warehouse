@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A session whose account-owner lines were removed and that then gained a short turn is archived at once. Its file was smaller than the archived copy, so the new turn was refused until the file outgrew it.
+
 `ccw status` reads the last sweep's own counts, with their age, instead of walking the whole archive, which took over 10 minutes on a network drive.
 
 `heartbeat.json` and `_heartbeat.json` also say when the sweep began (`started_at`), beside when it ended (`at`).

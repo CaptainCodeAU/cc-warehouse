@@ -38,6 +38,7 @@ from typing import cast
 
 from cc_warehouse import build, catalog, external, parser, render, render_version, sidecars, store
 from cc_warehouse.config import Config, layout_problem
+from cc_warehouse.owner_lines import grew_after_trimming
 from cc_warehouse.parser import parse_session, parse_session_blocks
 from cc_warehouse.reports import BatchReport, ItemOutcome
 
@@ -1115,8 +1116,12 @@ def _replace_if_larger(jsonl: Path, data: bytes) -> None:
     # one's).
     if len(data) > jsonl.stat().st_size:
         store.atomic_write(jsonl, data, check=True)
-    elif store.only_zeroed(jsonl.read_bytes(), data):
+        return
+    held = jsonl.read_bytes()
+    if store.only_zeroed(held, data):
         _heal(jsonl, data)
+    elif grew_after_trimming(held, data):
+        store.atomic_write(jsonl, data, check=True)
 
 
 def _heal(jsonl: Path, data: bytes) -> None:
@@ -1862,7 +1867,9 @@ def write_session_folder(
     with session_lock(warehouse_root, stem):
         if jsonl.exists():
             existing_bytes = jsonl.read_bytes()
-            if len(data) > len(existing_bytes):
+            if len(data) > len(existing_bytes) or grew_after_trimming(existing_bytes, data):
+                # Larger, or smaller only because its account-owner lines are gone: it
+                # holds every other line of the archived copy, and newer ones.
                 store.atomic_write(jsonl, data, check=True)
                 replaced = True
             elif len(data) < len(existing_bytes):

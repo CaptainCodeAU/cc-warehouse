@@ -28,7 +28,8 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from cc_warehouse import holds, send, store
+from cc_warehouse import send, store
+from cc_warehouse.owner_lines import has_every_line, lacks_only_owner_lines
 
 DROP_DIR = "drop"
 KEEP_DIR = "keep"
@@ -86,29 +87,6 @@ class Receipt:
 
 
 # --- the line test ---------------------------------------------------------------------
-
-
-def _lines(data: bytes) -> tuple[list[bytes], bytes]:
-    """The lines that say something, account-owner lines left out, and a last line
-    that has no end yet."""
-    body, _, tail = data.rpartition(b"\n")
-    said = [one for one in body.split(b"\n") if one and not holds.is_owner_line(one)]
-    return said, b"" if holds.is_owner_line(tail) else tail
-
-
-def has_every_line(whole: bytes, part: bytes) -> bool:
-    """True when `whole` has every line of `part`, in order and as many times. A last
-    line cut in half counts when the next line of `whole` starts with it."""
-    if whole.startswith(part):
-        return True
-    said, tail = _lines(whole)
-    if tail:
-        said.append(tail)
-    rest = iter(said)
-    wanted, half = _lines(part)
-    if not all(one in rest for one in wanted):
-        return False
-    return not half or next(rest, b"").startswith(half)
 
 
 def _only_grows(path: str) -> bool:
@@ -233,9 +211,9 @@ class _Batch:
         offered = new if isinstance(new, bytes) else new.read_bytes()
         kept = keep.read_bytes()
         state = ""
-        if holds.lacks_only_owner_lines(offered, kept):
+        if lacks_only_owner_lines(offered, kept):
             state = TRIMMED
-        elif not holds.lacks_only_owner_lines(kept, offered) and has_every_line(kept, offered):
+        elif not lacks_only_owner_lines(kept, offered) and has_every_line(kept, offered):
             state = SHORTER
         if state:
             self.trimmed[one.path] = [one.sha256, kept_sha, state]

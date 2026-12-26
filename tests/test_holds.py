@@ -9,7 +9,7 @@ import pytest
 from test_project_memory_skip import ENCODED, UUID_A, configure, put, session
 from test_uuidless_sessions import uuidless
 
-from cc_warehouse import holds, store
+from cc_warehouse import owner_lines, store
 from conftest import (
     CliResult,
     run_cli,
@@ -207,4 +207,4 @@ A, B = b'{"type":"user","n":1}\n', b'{"type":"assistant","n":2}\n'
 def test_only_whole_known_owner_lines_may_be_missing(
     source: bytes, kept: bytes, answer: bool
 ) -> None:
-    assert holds.lacks_only_owner_lines(source, kept) is answer
+    assert owner_lines.lacks_only_owner_lines(source, kept) is answer
