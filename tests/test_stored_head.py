@@ -170,6 +170,47 @@ def test_a_smaller_copy_with_a_later_last_ts_is_not_the_head(
     assert build.build(config).failures == ()
 
 
+def test_a_smaller_copy_that_took_the_place_is_the_head(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """The archive takes a smaller copy that has every line of the held one, account-owner
+    lines aside, and more. The ranking went by size alone, so the head was the copy that
+    was gone, and the build failed on it every night (26 Dec 2026, before any release)."""
+    config = _configure(ccw_env, tmp_path, keep_objects=False)
+    owners = b"".join(
+        json.dumps(
+            {
+                "type": "session-owner",
+                "sessionId": UUID,
+                "accountUuid": f"account-{n}" * 20,
+                "organizationUuid": "organisation",
+            }
+        ).encode()
+        + b"\n"
+        for n in range(3)
+    )
+    _capture(ccw_env, config, FULL + owners)
+    assert _actions(build.build(config)) == ["built"]
+    assert len(GROWN) < len(FULL + owners)
+    _capture(ccw_env, config, GROWN)
+
+    report = build.build(config)
+    assert report.failures == (), report.failures
+    assert _head(config) == _sha(GROWN)
+    manifest = json.loads((_folder(config) / "manifest.json").read_text())
+    assert manifest["source_hash"] == _sha(GROWN)
+
+    _capture(ccw_env, config, FULL)  # trimmed, nothing new: refused
+    assert _head(config) == _sha(GROWN)
+    longer = GROWN + jsonl(
+        entry("user", "And then " + "a lot more " * 200, T3, session_id=UUID, cwd=CWD)
+    )
+    assert len(longer) > len(FULL + owners)
+    _capture(ccw_env, config, longer)  # the larger copy wins again
+    assert _head(config) == _sha(longer)
+    assert build.build(config).failures == ()
+
+
 def test_an_equal_size_copy_is_refused_so_the_first_stays_head(
     ccw_env: dict[str, str], tmp_path: Path
 ) -> None:

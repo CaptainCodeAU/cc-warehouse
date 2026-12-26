@@ -3147,8 +3147,6 @@ cannot be read the night is not clean, because a loss could not be told.
 **Bounds.** Files are hashed a block at a time and copies are compared a line at a time from
 disk. It writes to neither archive. Tests: `tests/test_compare_kinds.py`,
 `tests/test_compare_night.py`.
-||||||| parent of 8dcfa92 (feat(send): ccw send, the way to the one server, off until it is named (#11540))
-
 
 ### 2026-12-26 - `ccw send`: the way to the server, off until it is named
 
@@ -3174,3 +3172,18 @@ only `-R`. The relay changes that one word and passes every other on as it came.
 **What is told.** `send-state.json` and every alert hold times and counts, never a path or a
 host; an error's own text goes to `logs/capture.jsonl` only. `ccw doctor` gets one line that
 never blocks, and only where `[send]` is set. Tests: `tests/test_send_*.py`.
+
+### 2026-12-26 - the head follows the copy the archive kept
+
+Record: cc-warehouse #11540. Found the same day as the change that caused it ("a smaller copy
+that says more takes the place"), before any release held it.
+
+**The fault.** With no vault the head was the LARGEST version of a session's folder, because the
+archive kept the larger copy. Since a smaller copy can take the place when it holds every line and
+more, the head could be the copy that was gone: its pages could not be built, every night.
+
+**The rule.** Capture writes a `took-place` event for a version whose bytes are in the archive
+although the ranking says otherwise. `build.head_rank_cte` puts the newest such event first, then
+size as before. `last_ts` alone cannot decide: a later copy that LACKS a line is still refused.
+An ordinary capture reads nothing extra: the file is hashed only when the ranking calls the new
+version displaced and the archived file is not larger than it. Tests: `tests/test_stored_head.py`.

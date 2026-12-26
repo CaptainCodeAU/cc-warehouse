@@ -390,6 +390,11 @@ def head_rank_cte(config: Config, *, one_session: bool = False) -> str:
 
     `one_session` adds an indexed `session_uuid = ?` filter INSIDE the ranking,
     for a caller asking about one session many times; its parameter comes first.
+
+    WITH NO VAULT, the head is the version whose bytes the archive holds. The archive
+    keeps the larger copy, except when a smaller one holds every line of it and more
+    (`owner_lines.grew_after_trimming`). Size cannot say which happened, so capture
+    leaves a `took-place` event for that case and the newest such event comes first.
     """
     stored_only = not config.keep_objects and config.archive_root is not None
     return f"""
@@ -400,7 +405,10 @@ WITH versions AS (
            ROW_NUMBER() OVER (
                PARTITION BY COALESCE(s.session_uuid, 'row-' || s.rowid), p.label,
                             substr(s.first_ts, 1, 19)
-               ORDER BY COALESCE(s.size_bytes, -1) DESC, s.captured_at, s.rowid
+               ORDER BY COALESCE((SELECT MAX(e.id) FROM capture_event e
+                                  WHERE e.session_hash = s.hash
+                                    AND e.action = 'took-place'), 0) DESC,
+                        COALESCE(s.size_bytes, -1) DESC, s.captured_at, s.rowid
            ) > 1 AS displaced
     FROM session s
     JOIN project p ON p.id = s.project_id
@@ -417,6 +425,31 @@ ranked AS (
     FROM versions
 )
 """
+
+
+def note_took_place(
+    conn: sqlite3.Connection, config: Config, sha256: str, jsonl: Path, size: int, at: str
+) -> None:
+    """Record that the archive holds this just-captured version although the ranking
+    says another one's bytes are there. Reads the archive only for a version the
+    ranking calls displaced and no larger file replaced, so an ordinary capture costs nothing."""
+    row = conn.execute(
+        head_rank_cte(config, one_session=True) + "SELECT displaced FROM ranked WHERE hash = ?",
+        (_session_uuid_of(conn, sha256), sha256),
+    ).fetchone()
+    if row is None or not row[0]:
+        return
+    # R1 as amended: size only orders two payloads. An archived file larger than this
+    # version is not this version, and that settles most trimmed copies unread.
+    if jsonl.stat().st_size > size:
+        return
+    if store.sha256_file(jsonl) == sha256:
+        catalog.record_event(conn, sha256, "took-place", 0, "", at)
+
+
+def _session_uuid_of(conn: sqlite3.Connection, sha256: str) -> str | None:
+    row = conn.execute("SELECT session_uuid FROM session WHERE hash = ?", (sha256,)).fetchone()
+    return None if row is None else cast("str | None", row[0])
 
 
 def _heads(

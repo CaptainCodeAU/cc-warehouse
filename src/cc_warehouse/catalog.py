@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS capture_event (
     at TEXT,
     session_hash TEXT,
     -- 'stored' | 'skipped_unchanged' | 'superseded' | 'error' | 'sweep-unchanged'
-    -- (the last names no single payload -- ticket 31.3 -- so session_hash is NULL there)
+    -- | 'took-place' (this payload replaced a LARGER one in the archive: build.head_rank_cte)
+    -- (sweep-unchanged names no single payload -- ticket 31.3 -- so session_hash is NULL there)
     action TEXT,
     elapsed_ms INTEGER,
     detail TEXT
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS capture_event (
 CREATE INDEX IF NOT EXISTS idx_session_uuid ON session(session_uuid);
 CREATE INDEX IF NOT EXISTS idx_session_project ON session(project_id);
 CREATE INDEX IF NOT EXISTS idx_alias_project ON project_alias(project_id);
+CREATE INDEX IF NOT EXISTS idx_event_took_place ON capture_event(session_hash)
+    WHERE action = 'took-place';
 """
 
 

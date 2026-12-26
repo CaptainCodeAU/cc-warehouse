@@ -268,7 +268,7 @@ def _capture_locked(
     stem = build.session_stem(
         parsed.session_uuid or session_id, catalog.short_key(conn, digest)
     )
-    owed = _archive_source(config, conn, project_id, data, stem)
+    owed, archived = _archive_source(config, conn, project_id, data, stem)
     _archive_custom_title_of(config, conn, project_id, transcript_path, parsed.session_uuid)
     if not defer_companions:
         archive_companions(config, conn, project_id, transcript_path, parsed.session_uuid)
@@ -295,6 +295,8 @@ def _capture_locked(
     except Exception as exc:
         _log_stage_failure(config, digest, "add_session", exc)
         raise
+    if archived is not None and not config.keep_objects:
+        _note_took_place(config, conn, digest, archived, len(data), now_iso)
     if owed:
         from cc_warehouse import archive
 
@@ -310,15 +312,29 @@ def _capture_locked(
     return CaptureResult(digest, short, "stored", project_id, elapsed, source)
 
 
+def _note_took_place(
+    config: Config, conn: sqlite3.Connection, digest: str, archived: Path, size: int, at: str
+) -> None:
+    """`build.note_took_place`, never fatal: the session is stored and cataloged.
+    A lost note leaves a head whose bytes are gone, which the next build reports by name."""
+    try:
+        _retry_on_lock_contention(
+            lambda: build.note_took_place(conn, config, digest, archived, size, at)
+        )
+    except Exception as exc:  # noqa: BLE001 - see above
+        _log_stage_failure(config, digest, "note_took_place", exc)
+
+
 def _archive_source(
     config: Config, conn: sqlite3.Connection, project_id: int, data: bytes, stem: str
-) -> bool:
+) -> tuple[bool, Path | None]:
     """Put the session's JSONL in its archive folder SYNCHRONOUSLY (slice 19k).
 
-    Returns True when the archive did NOT get it while the vault did (a
-    refusal or a failed write with `keep_objects`): the caller records an owed
-    build once the catalog row exists, so a build that reads its heads after
-    the record always sees this session (review finding 4, 28 Nov 2026).
+    Returns (owed, the archived file). `owed` is True when the archive did NOT
+    get it while the vault did (a refusal or a failed write with `keep_objects`):
+    the caller records an owed build once the catalog row exists, so a build that
+    reads its heads after the record always sees this session (review finding 4,
+    28 Nov 2026).
 
     Runs inside the hook rather than in the detached render child, because the
     child is a renderer and must never be the thing that makes a session safe.
@@ -347,7 +363,7 @@ def _archive_source(
     quietly stopped growing and no line anywhere saying why.
     """
     if config.archive_root is None:
-        return False
+        return False, None
     from cc_warehouse import archive
 
     try:
@@ -358,13 +374,13 @@ def _archive_source(
         if not config.keep_objects:
             raise
         _log_archive_refusal(config, store.sha256_hex(data), "refused", exc)
-        return True
+        return True, None
     try:
         row = conn.execute(
             "SELECT label FROM project WHERE id = ?", (project_id,)
         ).fetchone()
         label = str(row[0]) if row else "_unlabeled"
-        archive.write_source(
+        archived = archive.write_source(
             config.archive_root,
             label,
             data,
@@ -379,9 +395,9 @@ def _archive_source(
         # The vault holds it; the archive does not yet. The sweep's
         # pre-filter will skip this hash, so only the owed record makes the
         # next sweep build it (archive.OWED_FILE).
-        return True
+        return True, None
     _archive_project_file(config, conn, project_id)
-    return False
+    return False, archived
 
 
 def _archive_project_file(
