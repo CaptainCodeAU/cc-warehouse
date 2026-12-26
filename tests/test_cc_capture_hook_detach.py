@@ -32,6 +32,10 @@ from cc_warehouse import doctor
 from cc_warehouse.config import Config
 from conftest import HOOKS_DIR, load_note, old_python3, wall_budget
 
+# Claude Code gives a SessionEnd hook 1.5 s at exit; the hook must be back inside it
+# (Gavin's ruling, 2 Oct 2026, #1690: 1.4 s, not the 1.0 s that failed at 1.09 s).
+HOOK_LIMIT_S = 1.4
+
 WRAPPER = HOOKS_DIR / "ccw-hook.py"
 SESSION = "detach-0001"
 
@@ -114,7 +118,7 @@ def test_the_wrapper_returns_in_under_a_second_while_ccw_takes_five(tmp_path: Pa
     )
     elapsed = time.monotonic() - started
     assert result.returncode == 0
-    assert elapsed < wall_budget(1.0), (
+    assert elapsed < wall_budget(HOOK_LIMIT_S), (
         f"wrapper took {elapsed:.2f}s; Claude Code kills it at ~1.5s ({load_note()})"
     )
     # And the work still happens, after the wrapper has gone.
@@ -169,7 +173,7 @@ def test_the_runner_does_not_hold_the_hooks_stdout_or_stderr_open(tmp_path: Path
     started = time.monotonic()
     hook.communicate(_payload().encode("utf-8"), timeout=30)  # returns at EOF on both pipes
     elapsed = time.monotonic() - started
-    assert elapsed < wall_budget(1.0), (
+    assert elapsed < wall_budget(HOOK_LIMIT_S), (
         f"the hook's pipes stayed open {elapsed:.2f}s ({load_note()})"
     )
     assert _wait_for(lambda: (tmp_path / "marker").exists())
@@ -298,7 +302,7 @@ def test_control_a_failing_ccw_is_logged_by_the_runner_after_the_hook_has_gone(
     started = time.monotonic()
     _run_hook(tmp_path, crashing, _payload("fails-hard"))
     elapsed = time.monotonic() - started
-    assert elapsed < wall_budget(1.0), f"took {elapsed:.2f}s ({load_note()})"
+    assert elapsed < wall_budget(HOOK_LIMIT_S), f"took {elapsed:.2f}s ({load_note()})"
     assert "error" not in _statuses(tmp_path, "fails-hard")  # not yet: ccw still running
     assert _wait_for(lambda: "error" in _statuses(tmp_path, "fails-hard"))
     error = next(
@@ -323,7 +327,7 @@ def test_an_empty_or_unparseable_payload_still_returns_fast_and_is_handed_on(
     started = time.monotonic()
     _run_hook(tmp_path, ccw, stdin)
     elapsed = time.monotonic() - started
-    assert elapsed < wall_budget(1.0), f"took {elapsed:.2f}s ({load_note()})"
+    assert elapsed < wall_budget(HOOK_LIMIT_S), f"took {elapsed:.2f}s ({load_note()})"
     assert _wait_for(lambda: _statuses(tmp_path, None) == ["dispatched", "started", "ok"])
     delivered = list(tmp_path.glob("payload-*"))
     assert len(delivered) == 1
@@ -436,6 +440,6 @@ def test_the_detach_works_end_to_end_under_an_old_python3(tmp_path: Path) -> Non
     )
     assert result.returncode == 0, result.stderr
     elapsed = time.monotonic() - started
-    assert elapsed < wall_budget(1.0), f"took {elapsed:.2f}s ({load_note()})"
+    assert elapsed < wall_budget(HOOK_LIMIT_S), f"took {elapsed:.2f}s ({load_note()})"
     assert _wait_for(lambda: _statuses(tmp_path) == ["started", "ok"])
     assert all(str(line["python"]).startswith(version) for line in _lines(tmp_path))
