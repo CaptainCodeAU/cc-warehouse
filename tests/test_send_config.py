@@ -97,3 +97,11 @@ def test_the_quiet_time_may_cross_midnight(
     config = load(tmp_path, f'[send]\nto = "box"\nkey = "/k"\nnot_between = "{window}"\n')
     assert config.send is not None
     assert config.send.quiet_at(at) is inside
+
+
+def test_a_quiet_time_with_a_time_zone_is_refused(tmp_path: Path) -> None:
+    """It could not be compared with this machine's own time."""
+    text = '[send]\nto = "a@b"\nkey = "/k"\nnot_between = "05:00Z-09:00Z"\n'
+    config = load(tmp_path, text)
+    assert config.send is None
+    assert "not_between" in (config.send_problem or "")

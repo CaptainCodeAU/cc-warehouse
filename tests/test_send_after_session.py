@@ -1,17 +1,17 @@
 """Oracle tests: a session's end starts a send, and the capture hook does not change
 (#11540, stage 2)."""
 
-import json
 import os
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 import remote_world
 from remote_world import Remote
-from test_send_batch import GOOD, SESSION, line, listed
+from test_send_batch import SESSION, line, listed
 
 from cc_warehouse import send, sending, store
 from conftest import (
@@ -164,11 +164,16 @@ def test_in_the_quiet_time_it_sends_nothing(
     assert len(remote.lists()) == done
 
 
-def test_while_another_send_runs_it_leaves_its_mark_and_ends(remote: Remote) -> None:
+def test_while_another_send_runs_it_leaves_its_mark_and_ends(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
     done = ready(remote)
+    monkeypatch.setattr(sending, "ENDS_WAIT", 0.0)
     with lock_held_elsewhere(remote.root, send.LOCK):
         assert remote.send("--after-session").code == 0
         assert len(remote.lists()) == done
+    wanted = (remote.root / sending.WANTED_FILE).read_bytes()
+    assert wanted != (remote.root / sending.SERVED_FILE).read_bytes()
     # Nobody saw the mark: the next send of any kind brings the file.
     assert remote.send().code == 0
     assert len(remote.lists()) == done + 1
@@ -206,10 +211,38 @@ def test_many_ends_at_once_make_one_send(remote: Remote, ccw_env: dict[str, str]
     assert len(remote.lists()) == done + 1
 
 
-def test_an_end_that_nobody_served_is_served_by_the_next(remote: Remote) -> None:
-    """The one that ran was killed after the mark: a delay, never a loss."""
+def test_an_end_waits_for_a_run_that_only_takes_in_its_receipt(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
     done = ready(remote)
-    store.atomic_write(remote.root / sending.WANTED_FILE, json.dumps("left").encode())
+    real = store.acquire_lock
+    tries: list[str] = []
+
+    def busy_at_first(root: Path, name: str) -> bool:
+        if name == send.LOCK:
+            tries.append(name)
+            if len(tries) <= 2:
+                return False
+        return real(root, name)
+
+    monkeypatch.setattr(store, "acquire_lock", busy_at_first)
     remote.send("--after-session")
     assert len(remote.lists()) == done + 1
-    assert len(GOOD) == len(listed(remote.lists()[0]))
+
+
+def test_no_call_runs_in_the_sessions_own_folder(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It may have been a worktree that is gone by now, and rsync would not start."""
+    ready(remote)
+    places: list[object] = []
+    real = subprocess.run
+
+    def run(*args: Any, **more: Any) -> Any:
+        places.append(more.get("cwd"))
+        return real(*args, **more)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    remote.send("--after-session")
+    assert len(places) == 4
+    assert set(places) == {"/"}

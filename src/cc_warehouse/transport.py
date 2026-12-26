@@ -67,7 +67,14 @@ def _run(command: Sequence[str], data: bytes = b"") -> _Done:
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             code = subprocess.run(
-                command, input=data, stdout=out, stderr=err, timeout=CALL_LIMIT, check=False
+                command,
+                input=data,
+                stdout=out,
+                stderr=err,
+                timeout=CALL_LIMIT,
+                check=False,
+                # A session's end may leave us in a folder that is gone since.
+                cwd="/",
             ).returncode
         except subprocess.TimeoutExpired as exc:
             raise Failed(BROKE, f"stopped after {exc.timeout:.0f} s") from exc
@@ -160,7 +167,7 @@ class Server:
         empty = self.scratch / "empty"
         empty.mkdir(parents=True, exist_ok=True)
         # rsync makes only the last folder of a place, and each home needs files/ first.
-        done = self._rsync(["-rt"], f"{empty}/", f"{batch}/{send.FILES_DIR}/")
+        done = self._rsync(["-rt"], f"{empty.absolute()}/", f"{batch}/{send.FILES_DIR}/")
         if done.code:
             raise _failed(done)
         by_home: dict[str, list[send.Listed]] = {}
@@ -180,7 +187,7 @@ class Server:
         names = b"".join(os.fsencode(one.path.partition("/")[2]) + b"\0" for one in can)
         done = self._rsync(
             ["-rt", "--from0", "--files-from=-"],
-            f"{home.path}/",
+            f"{home.path.absolute()}/",
             f"{batch}/{send.FILES_DIR}/{home.name}/",
             names,
         )
@@ -196,6 +203,6 @@ class Server:
         path = self.scratch / send.LIST_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         store.atomic_write(path, data)
-        done = self._rsync(["-t"], str(path), f"{batch}/{send.LIST_FILE}")
+        done = self._rsync(["-t"], str(path.absolute()), f"{batch}/{send.LIST_FILE}")
         if done.code:
             raise _failed(done)

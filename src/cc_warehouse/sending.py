@@ -37,7 +37,12 @@ GATHER_SECONDS = 20.0
 LOCK_WAIT = 3600.0
 # Held by the one process that sends for every session that ends meanwhile.
 ENDS_LOCK = "send-ends"
+# A run that only takes in its receipt holds the lock for a moment. A real send holds it
+# for longer, and looks for the marks itself.
+ENDS_WAIT = 60.0
 NAMES_SHOWN = 20
+# The whole list, when a NO has more names than it shows.
+NAMES_FILE = "send-not-held.txt"
 
 NO_HOME = "a folder with no home to send"
 # What was left out for one of these was not looked at, so there is no yes.
@@ -57,6 +62,18 @@ def is_quiet(config: Config) -> bool:
     return config.send is not None and config.send.quiet_at(datetime.now().time())
 
 
+def problem(config: Config) -> str | None:
+    """Why sending is stopped, or None. A config file that cannot be read says nothing
+    about `[send]`; where a send was tried before, that is a stop and not "off"."""
+    if config.send_problem is None and config.files_unread and config.send is None:
+        return "a config file cannot be read" if (config.root / STATE_FILE).exists() else None
+    return config.send_problem
+
+
+def is_off(config: Config) -> bool:
+    return config.send is None and problem(config) is None
+
+
 def homes(config: Config) -> tuple[list[send.Home], list[send.NotSent]]:
     """The Claude homes ccw reads: the usual one, and the home of each `extra_sources`
     folder. One that cannot be sent is named, never passed over."""
@@ -64,10 +81,11 @@ def homes(config: Config) -> tuple[list[send.Home], list[send.NotSent]]:
     left: list[send.NotSent] = []
     for source in config.extra_sources:
         home = source.parent
-        if any(home == one.path for one in found):
+        projects = source.name == send.PROJECTS_DIR
+        if projects and any(home == one.path for one in found):
             continue
         taken = any(home.name == one.name for one in found)
-        if source.name != send.PROJECTS_DIR or taken or not _HOME_NAME.fullmatch(home.name):
+        if not projects or taken or not _HOME_NAME.fullmatch(home.name):
             left.append(send.NotSent(str(source), NO_HOME))
         else:
             found.append(send.Home(home.name, home))
@@ -84,6 +102,8 @@ class State:
     last_try: float | None = None
     last_yes: float | None = None
     last_full_yes: float | None = None
+    # A full send went out whole; the next yes, of any send, is a yes to it.
+    full_sent: bool = False
     # The first try since the server last confirmed anything.
     silent_since: float | None = None
     alerted: bool = False
@@ -106,6 +126,7 @@ def read_state(root: Path) -> State:
         last_try=moment("last_try"),
         last_yes=moment("last_yes"),
         last_full_yes=moment("last_full_yes"),
+        full_sent=row.get("full_sent") is True,
         silent_since=moment("silent_since"),
         alerted=row.get("alerted") is True,
         not_held=not_held if isinstance(not_held, int) else 0,
@@ -128,6 +149,7 @@ class _Run:
     not_sent: list[send.NotSent] = field(default_factory=list[send.NotSent])
     heard: bool = False
     login_refused: bool = False
+    batches: list[str] = field(default_factory=list[str])
     sent: bool = False
 
     def hear(self, receipt: bytes | None, waiting: Mapping[str, str]) -> None:
@@ -186,6 +208,7 @@ def _send(config: Config, server: transport.Server, run: _Run, lock_wait: float)
             go_on=lambda: run.full or not is_quiet(config),
         )
         run.not_sent = [*left, *sent.not_sent]
+        run.batches += sent.batches
         run.sent = True
         store.atomic_write(config.root / SERVED_FILE, wanted)
         if _bytes_of(config.root / WANTED_FILE) == wanted:
@@ -196,7 +219,8 @@ def _send(config: Config, server: transport.Server, run: _Run, lock_wait: float)
 def _ask(config: Config, server: transport.Server, run: _Run, wait_seconds: float) -> None:
     """Ask until every batch that waits has its receipt, or the time is over. The lock
     is free meanwhile, and a server that is away for a moment is asked again."""
-    run.waiting = send.waiting(config.root)
+    # A batch of this run that the note does not know can have no yes.
+    run.waiting = {**dict.fromkeys(run.batches, ""), **send.waiting(config.root)}
     until = clock() + wait_seconds
     while True:
         try:
@@ -219,7 +243,7 @@ def _attempt(
     a network, a server or a disk can cause."""
     run = _Run(full)
     if config.send is None:
-        run.stopped = config.send_problem or "sending is off"
+        run.stopped = problem(config) or "sending is off"
         return run
     server = transport.Server(config.send, config.root / SCRATCH_DIR)
     try:
@@ -242,6 +266,7 @@ def _attempt(
 class Answer:
     code: int
     lines: tuple[str, ...]
+    names: tuple[str, ...] = ()
 
 
 def _count(number: int, word: str) -> str:
@@ -257,15 +282,16 @@ def _left_out(not_sent: Sequence[send.NotSent]) -> list[str]:
     return ["Left out: " + ", ".join(f"{n:,} {why}" for why, n in sorted(counts.items())) + "."]
 
 
-def _answer(run: _Run) -> tuple[Answer, int]:
-    """The answer, and how many files the server said it does not hold."""
+def _answer(run: _Run, not_held: Mapping[str, str]) -> Answer:
+    """The answer. `not_held` is what the note knows to be missing, from any send."""
     rows = [run.answers[batch] for batch in run.waiting if batch in run.answers]
-    missing = [
-        f"{row.get('path')}: {row.get('state')}"
+    said = {
+        str(row.get("path")): str(row.get("state"))
         for receipt in rows
         for row in _files(receipt)
         if row.get("held") is not True
-    ]
+    }
+    missing = [f"{path}: {why}" for path, why in {**not_held, **said}.items()]
     unusable = [f"{row.get('batch')}: {row['error']}" for row in rows if row.get("error")]
     unread = [f"{one.path}: {one.why}" for one in run.not_sent if one.why in _NEVER_A_YES]
     left = _left_out(run.not_sent)
@@ -278,15 +304,15 @@ def _answer(run: _Run) -> tuple[Answer, int]:
             parts.append(f"{_count(len(unusable), 'list')} could not be used by the server.")
         if unread:
             parts.append(f"{_count(len(unread), 'place')} could not be read here.")
-        names = [*missing, *unusable, *unread]
+        names = (*unread, *unusable, *missing)
         shown = [f"  {name}" for name in names[:NAMES_SHOWN]]
         if len(names) > NAMES_SHOWN:
-            shown.append(f"  and {len(names) - NAMES_SHOWN:,} more")
-        return Answer(NO, ("NO. " + " ".join(parts), *shown, *left)), len(missing)
+            shown.append(f"  and {len(names) - NAMES_SHOWN:,} more, all in {NAMES_FILE}")
+        return Answer(NO, ("NO. " + " ".join(parts), *shown, *left), names)
     silent = len(run.waiting.keys() - run.answers.keys())
     if run.stopped or not run.sent or silent:
         why = run.stopped or f"no receipt yet for {silent} of {len(run.waiting)} batches"
-        return Answer(CANNOT_TELL, (f"CANNOT TELL. {why}. Treat it as a no.", *left)), 0
+        return Answer(CANNOT_TELL, (f"CANNOT TELL. {why}. Treat it as a no.", *left))
     listed = sum(n for row in rows if isinstance(n := row.get("listed"), int))
     kinds = Counter(
         str(row.get("state")) for receipt in rows for row in _files(receipt)
@@ -296,7 +322,7 @@ def _answer(run: _Run) -> tuple[Answer, int]:
     rest = [f"{n:,} {kind}" for kind, n in sorted(kinds.items())]
     if rest:
         held += " Not exact copies: " + "; ".join(rest) + "."
-    return Answer(YES, (f"YES. The server holds {says}.", held, *left)), 0
+    return Answer(YES, (f"YES. The server holds {says}.", held, *left))
 
 
 # --- telling ---------------------------------------------------------------------------
@@ -325,10 +351,11 @@ def _record(config: Config, run: _Run, code: int, not_held: int) -> None:
             },
         )
     since = None if run.heard else before.silent_since or at
-    silent = since is not None and at - since >= SILENT_LIMIT
-    # A machine that was off for days has a silence too. It gets a second try first.
-    awake = before.last_try is not None and at - before.last_try < SILENT_LIMIT
-    tell = silent and awake and not before.alerted
+    # A machine that was off for days heard nothing either: its silence starts anew.
+    if since is not None and before.last_try is not None and at - before.last_try >= SILENT_LIMIT:
+        since = at
+    tell = since is not None and at - since >= SILENT_LIMIT and not before.alerted
+    full_sent = before.full_sent or (run.full and run.sent)
     if tell:
         _alert(config, "The server has confirmed nothing for 36 hours.")
     if run.login_refused:
@@ -336,7 +363,8 @@ def _record(config: Config, run: _Run, code: int, not_held: int) -> None:
     after = State(
         last_try=at,
         last_yes=at if code == YES else before.last_yes,
-        last_full_yes=at if code == YES and run.full else before.last_full_yes,
+        last_full_yes=at if code == YES and full_sent else before.last_full_yes,
+        full_sent=full_sent and code != YES,
         silent_since=since,
         alerted=not run.heard and (before.alerted or tell),
         not_held=not_held if run.heard else before.not_held,
@@ -353,8 +381,8 @@ def _hours(seconds: float) -> str:
 
 def doctor_line(config: Config) -> tuple[bool, str] | None:
     """What `ccw doctor` says about sending; None when it is off."""
-    if config.send_problem is not None:
-        return False, f"sending is stopped: {config.send_problem}"
+    if (why := problem(config)) is not None:
+        return False, f"sending is stopped: {why}"
     if config.send is None:
         return None
     state = read_state(config.root)
@@ -376,7 +404,7 @@ def doctor_line(config: Config) -> tuple[bool, str] | None:
 
 def run(config: Config, *, full: bool, wait_minutes: int = WAIT_MINUTES) -> Answer:
     """`ccw send` and `ccw send --all`."""
-    if config.send is None and config.send_problem is None:
+    if is_off(config):
         return Answer(OFF, ("Sending is off: no [send] table names a server.",))
     if not full and is_quiet(config):
         return Answer(CANNOT_TELL, ("CANNOT TELL. not now: this is the quiet time.",))
@@ -386,15 +414,28 @@ def run(config: Config, *, full: bool, wait_minutes: int = WAIT_MINUTES) -> Answ
         )
     except send.Busy:
         return Answer(CANNOT_TELL, ("CANNOT TELL. another send is still running.",))
-    answer, not_held = _answer(done)
-    _record(config, done, answer.code, not_held)
+    missing = send.missing(config.root)
+    answer = _answer(done, missing)
+    _record(config, done, answer.code, len(missing))
+    if len(answer.names) > NAMES_SHOWN:
+        _keep_names(config, answer.names)
+    if missing:
+        send.settle(config.root, None, told=missing)
     return answer
+
+
+def _keep_names(config: Config, names: Sequence[str]) -> None:
+    data = "\n".join([*names, ""]).encode("utf-8", "surrogateescape")
+    try:
+        store.atomic_write(config.root / NAMES_FILE, data)
+    except OSError as exc:
+        print(f"send: the names could not be saved: {exc}", file=sys.stderr)
 
 
 def after_session(config: Config) -> None:
     """The send a session's end starts. It leaves a mark, and ends when another run saw
     the mark or will see it. It never waits for a receipt."""
-    if config.send is None and config.send_problem is None:
+    if is_off(config):
         return
     # A first full send is large, and its hour is chosen. No session's end begins it.
     if read_state(config.root).last_full_yes is None:
@@ -425,17 +466,20 @@ def _serve_ends(config: Config) -> bool:
     if is_quiet(config):
         return False
     try:
-        done = _attempt(config, full=False, wait_seconds=None, lock_wait=0.0)
+        done = _attempt(config, full=False, wait_seconds=None, lock_wait=ENDS_WAIT)
     except send.Busy:
         return False  # that one looks for the mark when it is done
-    _record(config, done, CANNOT_TELL, 0)
+    _record(config, done, CANNOT_TELL, len(send.missing(config.root)))
     return not done.stopped
 
 
 def dry_run(config: Config, *, full: bool) -> Answer:
     """Counts only: contacts nothing, writes nothing."""
     found, left = homes(config)
-    plan = send.plan(found, config.root, full=full)
+    try:
+        plan = send.plan(found, config.root, full=full)
+    except OSError as exc:
+        return Answer(CANNOT_TELL, (f"CANNOT TELL. {exc}",))
     first = f"Would copy {_count(plan.copied, 'file')}, {plan.size:,} bytes."
-    second = f"On the list: {_count(plan.listed, 'file')}."
+    second = f"On the list: {_count(plan.listed, 'file')}. A count only: no server was asked."
     return Answer(YES, (first, second, *_left_out([*left, *plan.not_sent])))

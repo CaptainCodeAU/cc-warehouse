@@ -11,7 +11,7 @@ import remote_world
 from remote_world import Remote, when_asked
 from test_send_batch import PROJECT
 
-from cc_warehouse import intake, send, sending
+from cc_warehouse import intake, notify, send, sending
 from conftest import run_cli
 
 HOUR = 3600.0
@@ -96,12 +96,59 @@ def test_a_machine_that_was_off_does_not_alert(remote: Remote, clock: Clock) -> 
     assert remote.alerts == []
 
 
+def test_two_tries_before_the_network_is_up_do_not_alert(remote: Remote, clock: Clock) -> None:
+    remote.send()
+    clock.later(1)
+    remote.write(f"{PROJECT}/memory/new.md", b"new")
+    remote.send("--wait", "0")  # nothing confirmed since; then the machine is off
+    clock.later(60)
+    remote.faults("* away")
+    for _ in range(2):
+        remote.send()
+        clock.later(0.1)
+    assert remote.alerts == []
+
+
 def test_a_table_that_cannot_be_used_alerts_too(remote: Remote, clock: Clock) -> None:
     remote.config.write_text("[send]\nto = 5\n")
     for _ in range(3):
         remote.send()
         clock.later(20)
     assert len(remote.alerts) == 1
+
+
+def test_a_config_file_that_cannot_be_read_alerts_too(remote: Remote, clock: Clock) -> None:
+    remote.send()
+    remote.config.write_text("[send\nto = 5\n")
+    for _ in range(3):
+        clock.later(20)
+        assert remote.send().code == 3
+    assert len(remote.alerts) == 1
+    assert "sending is stopped" in send_lines(doctor()[1])[0]
+
+
+def test_a_config_file_that_cannot_be_read_is_nothing_where_nothing_was_sent(
+    remote: Remote,
+) -> None:
+    remote.config.write_text("[send\n")
+    assert remote.send().code == 2
+    assert not (remote.root / sending.STATE_FILE).exists()
+
+
+def test_an_alert_goes_to_the_webhooks_too(
+    remote: Remote, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[str | None] = []
+
+    def report(_config: object, event: notify.NotifyEvent) -> None:
+        told.append(event.message)
+
+    monkeypatch.setattr(notify, "report", report)
+    remote.faults("* away")
+    for _ in range(3):
+        remote.send()
+        clock.later(20)
+    assert told == [NOTHING_FOR_36_HOURS]
 
 
 def test_sending_switched_off_never_alerts(remote: Remote, clock: Clock) -> None:
@@ -196,15 +243,22 @@ def test_only_the_one_line_is_new_and_it_never_blocks(remote: Remote) -> None:
     remote.config.write_text("")
     code, without = doctor()
     remote.configure()
-    for prepare in (lambda: None, lambda: remote.faults("* away")):
+
+    def broken() -> None:
+        remote.config.write_text("[send]\nto = 5\n")
+
+    said: list[bool] = []
+    for prepare in (lambda: None, lambda: remote.faults("* away"), broken):
         prepare()
         remote.send()
         now_code, now_lines = doctor()
         (one,) = send_lines(now_lines)
         assert not one.lstrip().startswith("FAIL")
+        said.append("sending is stopped" in one)
         assert now_code == code
         kinds = [line.split()[:2] for line in now_lines if line != one]
         assert kinds == [line.split()[:2] for line in without]
+    assert said == [False, False, True]
 
 
 def test_doctor_says_when_the_server_last_said_yes(remote: Remote, clock: Clock) -> None:
@@ -222,6 +276,28 @@ def test_doctor_says_that_session_ends_wait_for_a_full_yes(remote: Remote) -> No
     assert waits in send_lines(doctor()[1])[0]
     remote.send("--all")
     assert waits not in send_lines(doctor()[1])[0]
+
+
+def test_a_late_yes_to_a_full_send_counts_as_one(remote: Remote) -> None:
+    """The first full send may outlast its wait."""
+    assert remote.send("--all", "--wait", "0").code == 3
+    assert remote.send().code == 0
+    assert remote.state()["last_full_yes"] is not None
+
+
+def test_a_sessions_end_keeps_what_the_server_does_not_hold(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sending, "GATHER_SECONDS", 0.0)
+    remote.send("--all")
+    remote.write(f"{PROJECT}/memory/new.md", b"new")
+    remote.send("--wait", "0")
+    for path in remote.box.glob("drop/*/files/.claude"):
+        path.rename(path.with_name("elsewhere"))
+    intake.take(remote.box)
+    remote.send("--after-session")
+    (one,) = send_lines(doctor()[1])
+    assert "1 file not held" in one
 
 
 def test_doctor_says_how_long_the_server_has_been_silent(remote: Remote, clock: Clock) -> None:

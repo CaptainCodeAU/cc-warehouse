@@ -324,6 +324,8 @@ class Config:
     send: SendTarget | None = None
     # Why a `[send]` table that is there cannot be used; it is in config_errors too.
     send_problem: str | None = None
+    # A config file is there and could not be read: whether it had `[send]` is unknown.
+    files_unread: bool = False
     # Config files that EXIST but could not be read or parsed, and key-shape problems.
     # load_config stays best-effort (R5) so a capture never fails on a broken config;
     # apply-class commands consult this and refuse rather than treat a typo as "nothing
@@ -629,6 +631,7 @@ def load_config(
         if problem:
             problems.append(problem)
         file_data = _merge(xdg_data, data_root_data)
+    files_unread = bool(problems)
 
     merged = _apply_project(file_data, project_id)
     root = _resolve_root(home, merged, resolved_env, flag_map)
@@ -771,6 +774,7 @@ def load_config(
         search_roots=_search_roots(merged, problems),
         send=target,
         send_problem=send_problem,
+        files_unread=files_unread,
         config_errors=tuple(problems),
         inbox=Path(inbox_raw) if inbox_raw is not None else None,
     )
@@ -813,7 +817,7 @@ def _send_target(merged: Mapping[str, object]) -> tuple[SendTarget | None, str |
             window = (time.fromisoformat(first), time.fromisoformat(last))
         except ValueError:
             window = None
-        if window is None or window[0] == window[1]:
+        if window is None or window[0] == window[1] or window[0].tzinfo or window[1].tzinfo:
             return None, '[send].not_between must be two times, as "05:00-09:00"'
     return SendTarget(to, key, port, provider, window), None
 

@@ -123,12 +123,14 @@ def test_every_home_goes_under_its_own_name(remote: Remote, tmp_path: Path) -> N
     (second / SESSION).write_bytes(line("the other home"))
     (tmp_path / "odd/sessions").mkdir(parents=True)
     remote.configure(
-        top=f'extra_sources = ["{second}/projects", "{tmp_path}/odd/sessions"]'
+        top=f'extra_sources = ["{second}/projects", "{tmp_path}/odd/sessions",'
+        f' "{remote.home}/older"]'
     )
     result = remote.send()
     # A folder that is no `projects` has no home to send, and is said, not skipped.
     assert result.code == NO
     assert "sessions" in result.out
+    assert f"{remote.home}/older" in result.out
     assert (remote.box / "keep/.claude_v2" / SESSION).read_bytes() == line("the other home")
     assert remote.kept() == GOOD
 
@@ -463,6 +465,77 @@ def test_a_yes_covers_the_batches_sent_before_it(
     result = remote.send()
     assert result.code == NO
     assert SESSION in result.out
+
+
+def test_a_damaged_file_that_is_gone_since_is_still_told_once(
+    remote: Remote, tmp_path: Path
+) -> None:
+    """Its batch had its receipt before anyone asked, and the file is not here to list."""
+    remote.send("--wait", "0")
+    damage(remote)
+    intake.take(remote.box)
+    (remote.home / SESSION).rename(tmp_path / "gone")
+    result = remote.send()
+    assert result.code == NO
+    assert SESSION in result.out
+    assert remote.send().code == YES
+
+
+def test_a_batch_nobody_answered_for_two_days_is_told_too(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    remote.send("--wait", "0")
+    for path in remote.box.glob("drop/*"):
+        path.rename(tmp_path / path.name)  # it never reached the server's hands
+    (remote.home / SESSION).rename(tmp_path / "gone")
+    at = send.now() + 48 * 3600
+    monkeypatch.setattr(send, "now", lambda: at)
+    result = remote.send()
+    assert result.code == NO
+    assert SESSION in result.out
+    assert result.out.startswith("NO. 1 file ")
+
+
+def test_a_note_that_cannot_be_read_back_is_no_yes(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nothing(_root: Path) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(send, "waiting", nothing)
+    assert remote.send("--wait", "0").code == CANNOT_TELL
+
+
+def test_a_home_that_cannot_be_entered_is_no_yes(remote: Remote) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    remote.home.chmod(0)
+    try:
+        assert remote.send("--dry-run").code == YES
+        assert remote.send("--all").code == NO
+    finally:
+        remote.home.chmod(0o700)
+
+
+def test_more_names_than_it_shows_are_all_in_a_file(
+    remote: Remote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sending, "NAMES_SHOWN", 2)
+
+    def lose_all() -> None:
+        for path in remote.box.glob("drop/*/files/.claude"):
+            path.rename(path.with_name("elsewhere"))
+
+    when_asked(monkeypatch, sending, "pause", lose_all)
+    result = remote.send()
+    assert result.code == NO
+    assert sending.NAMES_FILE in result.out
+    assert SESSION in (remote.root / sending.NAMES_FILE).read_text()
+
+
+def test_wait_is_taken_with_an_equals_sign_too(remote: Remote) -> None:
+    assert remote.send("--wait=0").code == CANNOT_TELL
+    assert remote.pauses == 0
 
 
 def test_a_receipt_for_another_list_is_no_answer(

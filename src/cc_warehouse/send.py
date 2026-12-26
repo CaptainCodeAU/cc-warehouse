@@ -128,6 +128,11 @@ MAX_BATCH_FILES = 50_000
 WAITING_LIMIT = 36 * 3600.0
 
 
+# Why a file that was sent is not held, when no receipt says it.
+UNUSABLE = "its list could not be used"
+NO_ANSWER = "no receipt came"
+
+
 class Busy(Exception):
     """Another run of the same kind holds the lock."""
 
@@ -271,6 +276,16 @@ class _Note:
     confirmed: dict[str, Listed] = field(default_factory=dict[str, Listed])
     waiting: dict[str, _Waiting] = field(default_factory=dict[str, _Waiting])
     told: set[str] = field(default_factory=set[str])
+    # Sent, and not held as far as anyone knows: path and why. Kept until the server
+    # holds the file or a person was told, because by then it may be gone from here.
+    missing: dict[str, str] = field(default_factory=dict[str, str])
+
+    def lose(self, files: Iterable[Listed], why: str) -> None:
+        """A batch with no answer to go by: only its files not held before are missing."""
+        for one in files:
+            held = self.confirmed.get(one.path)
+            if held is None or held.sha256 != one.sha256:
+                self.missing[one.path] = why
 
     def known(self, path: str) -> Listed | None:
         """The newest copy of this file that was sent and not refused since."""
@@ -300,6 +315,7 @@ def _load_note(note_root: Path) -> _Note:
             _by_path(as_rows(row.get("confirmed"))),
             waiting,
             {as_text(name) for name in as_rows(row.get("told"))},
+            {path: as_text(why) for path, why in as_row(row.get("missing", {})).items()},
         )
     except (OSError, ValueError, RecursionError):
         return _Note()
@@ -319,6 +335,7 @@ def _save_note(note_root: Path, note: _Note) -> None:
             for batch, one in note.waiting.items()
         },
         "told": sorted(note.told),
+        "missing": note.missing,
     }
     store.atomic_write(note_root / NOTE_FILE, json.dumps(row).encode("ascii"))
 
@@ -337,35 +354,51 @@ def _settle(note: _Note, receipt: bytes | None) -> None:
         receipts = [as_row(one) for one in rows]
     except (ValueError, RecursionError):
         receipts = []
-    for row in receipts:
+    for row in sorted(receipts, key=lambda one: str(one.get("batch"))):
         sent = note.waiting.pop(str(row.get("batch")), None)
+        if sent is None:
+            continue
         # Only a yes about exactly the list that was sent is a yes.
-        if sent is None or row.get("error") or row.get("list_sha256") != sent.list_sha256:
+        if row.get("error") or row.get("list_sha256") != sent.list_sha256:
+            note.lose(sent.files.values(), UNUSABLE)
             continue
         try:
             not_held = {
-                as_text(one.get("path"))
+                as_text(one.get("path")): str(one.get("state"))
                 for one in map(as_row, as_rows(row.get("files")))
                 if one.get("held") is not True
             }
         except ValueError:
+            note.lose(sent.files.values(), UNUSABLE)
             continue
         note.confirmed.update(sent.files)
-        for path in not_held:
+        for path in sent.files:
+            note.missing.pop(path, None)
+        for path, why in not_held.items():
             note.confirmed.pop(path, None)
+            note.missing[path] = why
     for batch, sent in list(note.waiting.items()):
         if abs(now() - sent.made) >= WAITING_LIMIT:
             del note.waiting[batch]
+            note.lose(sent.files.values(), NO_ANSWER)
 
 
-def settle(note_root: Path, receipt: bytes) -> None:
-    """Take a receipt into the note now, so the next send does not hear it as news. A
-    send that is running does it itself."""
+def missing(note_root: Path) -> dict[str, str]:
+    """Each file that was sent and is not held, with why, that nobody was told of yet."""
+    return _load_note(note_root).missing
+
+
+def settle(note_root: Path, receipt: bytes | None, told: Iterable[str] = ()) -> None:
+    """Take a receipt into the note now, so the next send does not hear it as news, and
+    drop the missing files a person was `told` of. A send that is running does the
+    first itself, and to tell twice harms nothing."""
     if not store.acquire_lock(note_root, LOCK):
         return
     try:
         note = _load_note(note_root)
         _settle(note, receipt)
+        for path in told:
+            note.missing.pop(path, None)
         _save_note(note_root, note)
     finally:
         store.release_lock(note_root, LOCK)
@@ -546,7 +579,7 @@ def _read(path: Path, listed_as: str, found: os.stat_result) -> Listed:
 
 
 def _list_home(home: Home, note: _Note, full: bool, not_sent: list[NotSent]) -> Iterator[Listed]:
-    if not home.path.is_dir():
+    if not home.path.is_dir() or not os.access(home.path, os.R_OK | os.X_OK):
         not_sent.append(NotSent(home.name, UNREADABLE))
         return
     copies = Copies(home)

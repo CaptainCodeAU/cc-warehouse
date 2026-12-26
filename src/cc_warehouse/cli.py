@@ -486,7 +486,7 @@ def _spawn_send() -> None:
     Only with a `[send]` table; it decides for itself whether to send now."""
     try:
         config = load_config()
-        if config.send is None and config.send_problem is None:
+        if sending.is_off(config):
             return
         subprocess.Popen(
             [sys.executable, "-m", "cc_warehouse", "send", "--after-session"],
@@ -2964,7 +2964,11 @@ def _run_send(args: Sequence[str]) -> int:
     """`ccw send` (#11540): what is new goes to the server, and the answer is yes, no or
     cannot tell. See `sending.py`."""
     minutes = sending.WAIT_MINUTES
-    rest = list(args)
+    rest = [
+        word
+        for one in args
+        for word in (one.split("=", 1) if one.startswith("--wait=") else [one])
+    ]
     if "--wait" in rest:
         at = rest.index("--wait")
         value = rest[at + 1] if at + 1 < len(rest) else ""
@@ -3670,7 +3674,7 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
             ("--dry-run", "counts only; contacts nothing and writes NOTHING"),
             ("--wait MINUTES", f"how long to ask for the receipt (default {sending.WAIT_MINUTES})"),
             ("--after-session", "what a session's end starts: sends, and does not wait"),
-            ("(exit code)", "0 yes, 1 no, 2 off or wrong use, 3 cannot tell: treat it as no"),
+            ("(exit code)", "0 yes (or counted), 1 no, 2 off or wrong use, 3 cannot tell: a no"),
         ),
         False,
     ),
