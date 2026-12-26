@@ -31,15 +31,16 @@ from typing import cast
 import pytest
 
 from cc_warehouse import archive, render_version
+from cc_warehouse import capture as capture_module
+from cc_warehouse.config import load_config
 from cc_warehouse.render import RenderOptions
 from conftest import (
+    DEFAULT_CWD,
     basic_session,
     entry,
-    hook_payload,
     jsonl,
     mark_archive,
     record_opens,
-    run_ccw,
     run_cli,
     warehouse_root,
     write_transcript,
@@ -76,8 +77,12 @@ def capture(
     payload = data if data is not None else basic_session(session_id=uuid)
     transcript = write_transcript(env, payload, session_id=uuid, encoded_dir=encoded_dir,
                                    name=f"{uuid}.jsonl")
-    result = run_ccw(["hook"], env, stdin=hook_payload(transcript, session_id=uuid))
-    assert result.code == 0, result.err
+    # In process, not `ccw hook`: the hook's detached render child could draw the
+    # page before the test's own build did, which then found nothing to do (#13389).
+    result = capture_module.capture_transcript(
+        load_config(), transcript, session_id=uuid, cwd=DEFAULT_CWD
+    )
+    assert result.action == "stored", result
 
 
 def projection_dirs(env: dict[str, str]) -> list[Path]:
