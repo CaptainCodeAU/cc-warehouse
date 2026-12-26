@@ -239,6 +239,10 @@ git tag -l "v$(grep '^version = ' pyproject.toml | sed -E 's/.*"(.+)".*/\1/')"
   with the version the machine installer pins. If the release is newer and no roll-out
   message has gone to the installer's owner, send it now (RELEASING.md step 7). Name the
   result in the report either way. A release left above the pin on purpose is said so.
+- **Live plugin check, every wrap-up:** `uv run python3 tools/live_plugin_check.py` (read-only)
+  says whether the cc-capture plugin Claude Code runs is the one in this repo. A push or a ccw
+  reinstall never updates it. BEHIND means: follow docs/operations.md, "Picking up a change to
+  the plugin's hooks", or name it in the report. A hook fix is not live before that (#13307).
 
 **Never confuse a release tag with a milestone tag.** `slice-NN` / `ticket-NN` / an ad hoc
 descriptive tag record how the software was built and are free to create any time (the standing
