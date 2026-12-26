@@ -1,12 +1,11 @@
 """Is the cc-capture plugin Claude Code runs the one in this repo? (#13307)
 
-Read-only. Exit 0 when every tracked file is the same, 1 when the live copy is behind or
+Read-only. Exit 0 when every file is the same, 1 when the live copy is behind or
 cannot be found. A push or a ccw reinstall never updates the plugin: the steps that do
 are in docs/operations.md, "Picking up a change to the plugin's hooks".
 """
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -22,16 +21,18 @@ def main(home: Path) -> int:
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         print(f"live plugin: not found ({type(exc).__name__}: {exc})")
         return 1
-    listed = subprocess.run(
-        ["git", "-C", str(repo), "ls-files", "-z", "--", PLUGIN],
-        capture_output=True, check=True, text=True,
-    ).stdout.split("\0")
+    source = repo / PLUGIN
+    listed = [
+        path.relative_to(source).as_posix()
+        for path in sorted(source.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts and path.name != ".DS_Store"
+    ]
     behind = []
-    for name in filter(None, listed):
-        copy = live / Path(name).relative_to(PLUGIN)
-        if not copy.is_file() or copy.read_bytes() != (repo / name).read_bytes():
+    for name in listed:
+        copy = live / name
+        if not copy.is_file() or copy.read_bytes() != (source / name).read_bytes():
             behind.append(name)
-    if behind or not any(listed):
+    if behind or not listed:
         print(f"live plugin: BEHIND the repo ({live.name}): {', '.join(behind) or 'no files'}")
         return 1
     print(f"live plugin: same as the repo ({live.name})")

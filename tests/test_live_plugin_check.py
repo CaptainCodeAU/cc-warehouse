@@ -7,8 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN = REPO / "plugins" / "cc-capture"
 
@@ -21,7 +19,6 @@ def _run(home: Path) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
-@pytest.mark.skipif(not (REPO / ".git").exists(), reason="needs the git checkout")
 def test_same_then_behind_then_absent(tmp_path: Path) -> None:
     live = tmp_path / "live"
     shutil.copytree(PLUGIN, live)

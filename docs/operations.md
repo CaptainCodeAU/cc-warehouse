@@ -203,7 +203,7 @@ first time that caught a session). In order, from any directory:
    claude plugin update cc-capture@cc-warehouse
    ```
 4. Run `uv run python3 tools/live_plugin_check.py` in the repo: "same as the repo" means the
-   live copy holds every tracked file as it is here (`/wrap-up` runs it too).
+   live copy holds every file as it is here (`/wrap-up` runs it too).
 5. Verify by what EXECUTES, not by what was pushed: the registry must name the new hash, and
    the cached file must carry the change. For the 2026-09-29 background check, for example:
    ```
