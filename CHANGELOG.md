@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+`ccw sweep --ended` saves, with their pages, the sessions that ended without their hook, which is what closing a tab does. It is quick, so a timer can run it through the day instead of leaving them to the nightly sweep.
+
 An item that fails because the archive's drive answered with an I/O error, while the drive is still there, is tried once more at once.
 
 `ccw import` and a `ccw build` run by hand pause when the archive's drive goes away and stop with one line when it does not return, as a sweep does. A build by hand is not repeated by the next sweep. What a stopped sweep or import stored gets its pages at the next sweep.

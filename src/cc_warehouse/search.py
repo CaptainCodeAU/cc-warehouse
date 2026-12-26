@@ -48,7 +48,7 @@ SWEEP_LOCK = "sweep"
 # is held: measured 10 Dec 2026, the sweep job releases "sweep" and then runs
 # its archive build under "build" for most of an hour, and an update that
 # watched "sweep" alone read the archive during that build.
-BATCH_LOCKS = ("sweep", "build", "import", "migrate", "relocate", "archive")
+BATCH_LOCKS = ("sweep", "build", "import", "migrate", "relocate", "archive", "ended")
 # Absolute paths: a scheduled job or a narrow PATH may not hold /usr/sbin
 # (measured 10 Dec 2026: every unmount failed with "No such file: diskutil").
 DISKUTIL = "/usr/sbin/diskutil"

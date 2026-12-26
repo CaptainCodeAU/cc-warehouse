@@ -254,7 +254,7 @@ emit plus the hardening rules from SPEC section 7.
 | Verb | Does |
 |---|---|
 | `ccw hook` | SessionEnd capture from stdin payload (section 4) |
-| `ccw sweep` | import anything the hook missed from `~/.claude/projects` (or `--source`); `--since`/`--until` import window (section 15, 2026-08-01); `--dry-run` reports what a real run would import and writes NOTHING; `--quiet` drops per-item lines but never a failure (section 15, 2026-08-03, ticket 23) |
+| `ccw sweep` | import anything the hook missed from `~/.claude/projects` (or `--source`); `--since`/`--until` import window (section 15, 2026-08-01); `--dry-run` reports what a real run would import and writes NOTHING; `--ended` saves only sessions that ended without their hook, for a timer through the day (#12822); `--quiet` drops per-item lines but never a failure (section 15, 2026-08-03, ticket 23) |
 | `ccw render` | (re)build the 4 files for `--session s:<hash>`; or render an ad-hoc `<path>` outside the store to `--out` (default: a temp dir, path printed), never under `projections/`, never touching the catalog; honors the content flags |
 | `ccw build` | rebuild projections from the catalog; incremental by default, `--rebuild` for full, `--include-hidden` for hidden sessions; honors the content flags |
 | `ccw migrate` | one-shot import of the legacy archive (section 10) |

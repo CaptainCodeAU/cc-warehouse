@@ -74,7 +74,7 @@ _PENDING_GRACE_SECONDS = 120
 # tests/test_doctor.py::test_doctor_knows_every_batch_lock_the_code_takes
 # resolves every `store.acquire_lock` call site in src and fails on a name
 # missing here.
-_BATCH_LOCK_NAMES = ("sweep", "build", "import", "migrate", "relocate", "archive")
+_BATCH_LOCK_NAMES = ("sweep", "build", "import", "migrate", "relocate", "archive", "ended")
 
 # A hook that mentions either console script is ours; the plugin wrapper and a
 # settings.json entry both end up as a command string containing one of these.

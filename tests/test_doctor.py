@@ -1122,7 +1122,8 @@ def test_doctor_knows_every_batch_lock_the_code_takes() -> None:
     short = {"archive-owed", "search", "send", "send-ends", "intake"}
     assert short <= batch, batch
     batch -= short
-    assert batch == {"sweep", "build", "import", "migrate", "relocate", "archive"}, batch
+    # cli.py: `ended`, the day-time save of sessions whose tab was closed (#12822).
+    assert batch == {"sweep", "build", "import", "migrate", "relocate", "archive", "ended"}, batch
     assert set(doctor._BATCH_LOCK_NAMES) == batch  # pyright: ignore[reportPrivateUsage]
 
 

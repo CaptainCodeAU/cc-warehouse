@@ -31,6 +31,7 @@ from cc_warehouse import (
     catalog,
     compare,
     doctor,
+    ended,
     holds,
     import_tree,
     intake,
@@ -808,6 +809,8 @@ def _run_sweep(args: Sequence[str]) -> int:
     if limit_error is not None:
         print(limit_error, file=sys.stderr)
         return 2
+    if "--ended" in args:
+        return _run_sweep_ended(args)
     window, problem = _window_flags(args)
     if problem is not None:
         print(f"Error: {problem}", file=sys.stderr)
@@ -2429,6 +2432,103 @@ def _announce_refusals(config: Config, refusals: Sequence[tuple[str, str, str]])
         return
 
 
+def _render_quietly(short: str) -> "subprocess.CompletedProcess[str]":
+    """Draw one saved session's pages in a child, as the hook does, and wait for it.
+
+    For unattended, scheduled runs, never a human ending a real session, so the
+    open-folder reveal is forced off whatever config.toml says (see `_run_repair`)."""
+    env = {**os.environ, "CCW_OPEN_FOLDER": "0"}
+    return subprocess.run(
+        [sys.executable, "-m", "cc_warehouse", "render", "--session", f"s:{short}"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+# Its own lock: two runs never save the same session, and the nightly sweep never waits.
+_ENDED_LOCK = "ended"
+
+
+def _run_sweep_ended(args: Sequence[str]) -> int:
+    """`ccw sweep --ended`: save what a closed tab left behind, with its pages (#12822).
+
+    The nightly sweep stays the net under it: this reads no file it does not save, builds
+    nothing else, and gives way to a running sweep, whose lock it never takes, so it can
+    never make the nightly one skip. Its lines start with `ended:`, never `sweep:`, which
+    `ccw doctor` reads as the nightly run's own."""
+    others = [a for a in args if a not in ("sweep", "--ended", "--quiet", "--dry-run")]
+    if others:
+        print(
+            f"Error: sweep --ended takes only --dry-run and --quiet, not {others[0]}",
+            file=sys.stderr,
+        )
+        return 1
+    config = load_config()
+    sources = [Path.home() / ".claude" / "projects", *config.extra_sources]
+    if "--dry-run" in args:
+        paths = ended.waiting(config, sources)
+        for path in paths:
+            print(f"  would-store: {path}")
+        print(f"ended --dry-run: {len(paths)} session(s) would be saved, 0 written")
+        return 0
+    refused = archive.root_refusal(config)
+    if refused is not None:
+        for outcome in refused.outcomes:
+            print(f"ended: refused: {outcome.detail}", file=sys.stderr)
+        return 1
+    if store.lock_is_held(config.root, "sweep") or not store.acquire_lock(
+        config.root, _ENDED_LOCK
+    ):
+        print("ended: skipped: a sweep is running")
+        return 0
+    started = time.monotonic()
+    saved = 0
+    failures: list[str] = []
+    try:
+        guard = archive.RootGuard(config, "ended")
+        paths = ended.waiting(config, sources)
+        for index, path in enumerate(paths):
+            try:
+                failure = guard.run(path.name, functools.partial(_save_ended, config, path), bool)
+            except archive.RootLost:
+                failures.append(guard.lost_outcome(len(paths) - index).detail)
+                break
+            if failure:
+                failures.append(f"{path.name}: {failure}")
+            else:
+                saved += 1
+    finally:
+        store.release_lock(config.root, _ENDED_LOCK)
+    for failure in failures:
+        print(f"ended: failed: {failure}", file=sys.stderr)
+    summary = f"{saved} saved, {len(failures)} failed"
+    elapsed = _elapsed_since(started)
+    if saved or failures:
+        _log_run_summary(config, "ended", "error" if failures else "ok", summary, elapsed)
+    _print_run_line(config, f"ended: {summary}", elapsed)
+    return 1 if failures else 0
+
+
+def _save_ended(config: Config, path: Path) -> str:
+    """Save one session as its hook would have, then draw its pages; "" or what failed.
+
+    The pages at once, not at the next build: `ccw doctor` samples the newest folders and
+    calls one with no pages broken, so 112 saved without them warned at every session start."""
+    try:
+        result = capture.capture_transcript(config, path, session_id=None, cwd=None)
+    except Exception as exc:  # noqa: BLE001 - R10: name it and carry on
+        return f"{type(exc).__name__}: {exc}"
+    if result.action == "error":
+        return result.detail
+    if result.action != "stored":
+        return ""
+    render = _render_quietly(result.short)
+    if render.returncode != 0:
+        return f"saved, but its pages failed: {render.stderr.strip() or render.returncode}"
+    return ""
+
+
 def _run_repair(rest: Sequence[str]) -> int:
     """`ccw repair`: re-render any of the same recent archive folders `ccw doctor`'s
     desync check flags (ticket 32 -- a real 2026-08-23 incident: the hook's detached
@@ -2630,16 +2730,7 @@ def _repair_body(config: Config, quiet: bool, started: float) -> int:
                 _log_repair_outcome(config, "error", short, f"still broken, {message}")
                 refusals.append((session_uuid, folder.name, f"repair: {message}"))
                 continue
-            # See the docstring above: this is an unattended, scheduled render, never
-            # a human ending a real session, so the open-folder reveal is forced off
-            # for this child regardless of what config.toml says.
-            render_env = {**os.environ, "CCW_OPEN_FOLDER": "0"}
-            render = subprocess.run(
-                [sys.executable, "-m", "cc_warehouse", "render", "--session", f"s:{short}"],
-                capture_output=True,
-                text=True,
-                env=render_env,
-            )
+            render = _render_quietly(short)
             if render.returncode != 0:
                 detail = render.stderr.strip() or f"exit {render.returncode}"
                 message = f"render failed: {detail}"
@@ -3685,6 +3776,7 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
             ("--until DATE", "import only sessions up to DATE, inclusive"),
             ("--limit N", "consider at most N transcripts (exercise a slice)"),
             ("--dry-run", "name what a real run would import; writes NOTHING"),
+            ("--ended", "only save sessions that ended without their hook; quick, for a timer"),
             ("--quiet", "stdout is one dated summary line; failures and exit code unaffected"),
         ),
         False,
