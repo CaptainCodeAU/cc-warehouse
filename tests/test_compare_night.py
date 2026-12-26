@@ -76,6 +76,61 @@ def test_a_send_taken_in_after_the_servers_sweep_began_is_not_this_nights(pair: 
     assert whys(pair.night(sent=False)) == [compare.NO_RECEIPT]
 
 
+def in_parts(pair: Pair, *, stop_after: int = 9) -> list[str]:
+    """A send cut into one batch a file, that may stop part way."""
+    for n in range(3):
+        pair.write(pair.home, f"{PROJECT}/{n}{UUID[1:]}.jsonl", more(str(n)))
+    left = iter(range(stop_after))
+    try:
+        send.send(
+            [send.Home(".claude", pair.home)],
+            pair.place / "drop",
+            pair.top / "note",
+            receipt=None,
+            max_files=1,
+            go_on=lambda: next(left, None) is not None,
+        )
+    except send.CutShort:
+        pass
+    return [one.batch for one in intake.take(pair.place)]
+
+
+def test_a_send_that_stopped_part_way_is_not_a_whole_send(pair: Pair) -> None:
+    pair.clock[0] = FIRST_NIGHT + timedelta(minutes=25)
+    assert len(in_parts(pair, stop_after=2)) == 2
+    assert compare.SEND_PART in whys(pair.night(sent=False))
+
+
+def test_a_send_in_parts_that_all_came_is_whole(pair: Pair) -> None:
+    pair.clock[0] = FIRST_NIGHT + timedelta(minutes=25)
+    assert len(in_parts(pair)) == 3
+    assert compare.SEND_PART not in whys(pair.night(sent=False))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"began": (FIRST_NIGHT + timedelta(minutes=5)).isoformat()},
+        {"began": "yesterday"},
+        {"began": "2026-01-01T00:00:00"},
+        {"of": 0},
+        {"of": 2},
+    ],
+)
+def test_a_send_that_began_during_the_sweep_or_cannot_say_so_does_not_count(
+    pair: Pair, said: dict[str, object]
+) -> None:
+    """Its first files were read before the sweep had ended."""
+    pair.clock[0] = FIRST_NIGHT + timedelta(minutes=25)
+    pair.home.mkdir(parents=True)
+    send.send([send.Home(".claude", pair.home)], pair.place / "drop", pair.top / "note",
+              receipt=None, full=True)
+    (path,) = (pair.place / "drop").glob("batch-*/list.json")
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), **said}))
+    assert intake.take(pair.place)[-1].ok
+    assert whys(pair.night(sent=False)) == [compare.SEND_PART]
+
+
 def refused_send(pair: Pair) -> None:
     pair.clock[0] = FIRST_NIGHT + timedelta(minutes=25)
     pair.write(pair.home, f"{PROJECT}/{MAIN}", BASE)

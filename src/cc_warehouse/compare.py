@@ -94,6 +94,7 @@ SWEEP_LATE = "the Mac's sweep did not end in time"
 NO_MEMORY = "the record of earlier nights could not be read"
 SWEEP_ORDER = "the server's sweep began before the Mac's had ended"
 NO_RECEIPT = "no receipt for a send between the two sweeps"
+SEND_PART = "no whole send that began after the Mac's sweep ended"
 SEND_FAILED = "a receipt says a file is not held"
 TWO_VERSIONS = "the two sides ran different ccw versions"
 NEW_VERSION = "the ccw version changed during the count"
@@ -396,6 +397,8 @@ class _Sent:
             path: set() for row in receipts.values() for path in _not_held(row)
         }
         self.last_batch = ""
+        # when a send began, and how many batches it has -> its batches here, by number
+        self._sends: dict[tuple[str, int], dict[int, str]] = {}
         self._prompts: list[dict[str, bytes]] | None = None
         self._copies: list[send.Copies] | None = None
         done = place / intake.DONE_DIR
@@ -411,6 +414,7 @@ class _Sent:
         if made.batch != folder.name.partition(".")[0]:
             return
         self.last_batch = max(self.last_batch, made.batch)
+        self._sends.setdefault((made.began or made.made, made.of), {})[made.number] = made.batch
         not_held: set[str] = set()
         if receipt is not None:
             if receipt.get("error") or receipt.get("list_sha256") != store.sha256_hex(data):
@@ -432,6 +436,22 @@ class _Sent:
             wanted(_tail_of(path)) and (sure or self._here(path, sha256))
             for path, sure in self._listed.get(sha256, {}).items()
         )
+
+    def whole_send(self, after: datetime, among: Collection[str]) -> bool:
+        """True when every batch of one send that began at or after `after` is in `among`."""
+        for (began, of), batches in self._sends.items():
+            try:
+                when = datetime.fromisoformat(began)
+            except ValueError:
+                continue  # the machine wrote it, so it may say anything
+            if (
+                of >= 1
+                and when.tzinfo is not None
+                and when >= after
+                and all(batches.get(number) in among for number in range(1, of + 1))
+            ):
+                return True
+        return False
 
     def came_later(self, path: str, batch: str, among: Collection[str]) -> bool:
         return any(one > batch and one in among for one in self._refused.get(path, ()))
@@ -1159,6 +1179,8 @@ def _around(
     }
     if not between:
         yield NotClean(NO_RECEIPT)
+    elif not sent.whole_send(mac.ended, between):
+        yield NotClean(SEND_PART)
     refused = [
         batch
         for batch, row in between.items()
