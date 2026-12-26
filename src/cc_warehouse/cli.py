@@ -825,9 +825,10 @@ def _run_sweep(args: Sequence[str]) -> int:
             )
         return 1 if failures else 0
     started = time.monotonic()
+    started_at = datetime.now(UTC)
     _log_sweep_started(config)
     with _crash_logged(config, "sweep", started):
-        return _sweep_body(config, source, keep, limit, started)
+        return _sweep_body(config, source, keep, limit, started, started_at)
 
 
 def _sweep_walks(config: Config, source: Path | None) -> list[Path | None]:
@@ -847,6 +848,7 @@ def _sweep_body(
     keep: Callable[[str | None], bool] | None,
     limit: int | None,
     started: float,
+    started_at: datetime,
 ) -> int:
     """`ccw sweep`'s run after its start line (see `_run_sweep`)."""
     # A missing or unproven archive root refuses the whole run before any work
@@ -1001,7 +1003,12 @@ def _sweep_body(
     # share is away. Never fails the sweep.
     if config.archive_root is not None and not lost:
         sweep.write_heartbeat(
-            config, items=items, stored=stored, failed=len(failures), unfiled=unfiled
+            config,
+            items=items,
+            stored=stored,
+            failed=len(failures),
+            unfiled=unfiled,
+            started_at=started_at,
         )
     sidecar_note = f", {archived_sidecars} with sidecars" if archived_sidecars else ""
     pause_note = (

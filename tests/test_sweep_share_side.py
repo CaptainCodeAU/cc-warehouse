@@ -57,7 +57,8 @@ UUID_C = "c8333333-3333-4333-8333-333333333333"
 CWD_A = "/home/alice/projects/widget"
 CWD_B = "/home/alice/projects/gadget"
 HEARTBEAT_KEYS = {
-    "machine", "at", "ccw_version", "items", "stored", "failed", "archive_root", "share",
+    "machine", "started_at", "at", "ccw_version", "items", "stored", "failed", "archive_root",
+    "share",
 }
 
 
@@ -507,6 +508,7 @@ def test_a_good_sweep_writes_both_heartbeats_with_the_contract_keys(
 ) -> None:
     root = configure(ccw_env, tmp_path)
     seed(ccw_env, UUID_A)
+    before = datetime.now(UTC)
     assert run_cli(["sweep"]).code == 0
 
     local = local_heartbeat(ccw_env)
@@ -523,6 +525,9 @@ def test_a_good_sweep_writes_both_heartbeats_with_the_contract_keys(
     at = datetime.fromisoformat(str(local["at"]))
     assert at.utcoffset() == timedelta(0)
     assert local["share_written_at"] == local["at"]
+    # When the run began, so a reader can tell the night's own sweep from a later one.
+    began = datetime.fromisoformat(str(local["started_at"]))
+    assert before <= began <= at
 
 
 def test_a_sweep_that_lost_its_root_writes_no_heartbeat(

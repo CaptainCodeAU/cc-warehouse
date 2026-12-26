@@ -2075,7 +2075,13 @@ def _previous_heartbeat(path: Path) -> dict[str, object]:
 
 
 def write_heartbeat(
-    config: Config, *, items: int, stored: int, failed: int, unfiled: int | None
+    config: Config,
+    *,
+    items: int,
+    stored: int,
+    failed: int,
+    unfiled: int | None,
+    started_at: datetime | None = None,
 ) -> str:
     """Write the heartbeat after a sweep that kept its archive root; return the
     share state written ("written" or "unreachable").
@@ -2088,6 +2094,9 @@ def write_heartbeat(
     archive folder is not current after this sweep's build, from the build's
     own outcomes; carried from the previous local heartbeat when this sweep
     ran no build, since nothing was mirrored; absent when there is none).
+    `started_at` is when the sweep began and `at` when it ended, so a reader can
+    tell the night's own sweep from a later one (#11540); absent when the caller
+    gives none.
 
     TWO COPIES. `<archive_root>/_heartbeat.json` on the share, written only
     while `root_problem` proves the root at that moment, so a bare mount point
@@ -2121,6 +2130,8 @@ def write_heartbeat(
         "share": SHARE_WRITTEN,
         "share_written_at": at,
     }
+    if started_at is not None:
+        beat["started_at"] = started_at.isoformat()
     if unfiled is not None:
         beat["unfiled"] = unfiled
     problem = archive.root_problem(
