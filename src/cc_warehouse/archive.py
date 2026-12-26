@@ -155,7 +155,7 @@ def agent_id_of(data: bytes) -> str | None:
     """
     found: str | None = None
     seen = 0
-    for entry in parser.entries_of(data):
+    for entry in parser.each_entry(data):
         if entry.get("type") not in _CONVERSATION_ROLES:
             continue
         seen += 1

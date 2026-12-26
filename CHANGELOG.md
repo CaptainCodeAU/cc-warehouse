@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A sweep tells a session from a sub-agent by its first message instead of reading every file to its end.
+
 `ccw render --session` says so when it writes nothing, and names the session's current version. The exit code stays 0.
 
 `ccw doctor`'s `hook` line names the settings file it read.

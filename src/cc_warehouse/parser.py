@@ -382,7 +382,13 @@ def entries_of(data: bytes) -> list[dict[str, object]]:
     across a module boundary would be private-API coupling. One routing
     implementation, one caller-visible name (R9).
     """
-    return list(_iter_entries(_blocks_of(data), _Counts()))
+    return list(each_entry(data))
+
+
+def each_entry(data: bytes) -> Iterator[dict[str, object]]:
+    """`entries_of`, one entry at a time, for a caller that may stop early: a session is
+    known by its first message, and reading on to the end cost a sweep 5/6 of its time."""
+    return _iter_entries(_blocks_of(data), _Counts())
 
 
 def parse_session(data: bytes) -> ParsedSession:
