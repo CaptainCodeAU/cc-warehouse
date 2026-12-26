@@ -1017,6 +1017,7 @@ def _last_sweep_completed(config: Config) -> datetime | None:
 # W-20260930-A28: `cli._log_sweep_started` writes this just before `sweep.sweep`
 # takes its lock, so a start younger than this is not judged yet.
 _SWEEP_START_GRACE_SECONDS = 120
+_RUN_FAILURES = re.compile(r"\b[1-9]\d* (?:failed|still broken)\b")
 _START_PID = re.compile(r"^(?:sweep|repair|archive) started \(pid (\d+)\)$")
 
 
@@ -1036,8 +1037,9 @@ def _sweep_unfinished(config: Config) -> tuple[bool, str]:
     """A `ccw sweep` that wrote its start line and never its run summary (W-20260930-A28).
 
     Pairs lines in FILE order (the log is append-only): a `sweep-started` record
-    opens an invocation and any later `sweep: ` run summary closes it, whether a
-    completed run, a failed one or a lock refusal. An open start older than
+    opens an invocation and a later `sweep: ` run summary closes it, whether a
+    completed run, a failed one or a lock refusal (which closes only its own). An open
+    start older than
     `_SWEEP_START_GRACE_SECONDS` is dead only when its recorded pid is gone AND no
     process holds the sweep lock. The pid is the main witness because `sweep.sweep`
     releases its lock before `cli._run_sweep` runs the sweep-triggered build and the
@@ -1065,11 +1067,15 @@ def _job_unfinished(
     read = _job_starts(config.root, verb, closes)
     if read is None:
         return True, "no capture.jsonl on this machine yet"
-    open_start, last_start = read
+    open_start, last_start, ending = read
     if last_start is None:
         return True, f"no {verb} start recorded yet"
     if open_start is None:
-        return True, f"last {verb} started {last_start.isoformat()} and finished"
+        detail = f"last {verb} started {last_start.isoformat()} and finished"
+        # #1691: a sweep that ended with 767 failures read as a plain "finished".
+        if (failed := _RUN_FAILURES.search(ending)) is not None:
+            return False, f"{detail} with {failed.group(0)}: see logs/capture.jsonl"
+        return True, detail
     moment, pid = open_start
     if (datetime.now(UTC) - moment).total_seconds() < _SWEEP_START_GRACE_SECONDS:
         return True, f"a {verb} started {moment.isoformat()}, moments ago"
@@ -1087,16 +1093,23 @@ def _job_unfinished(
 
 def _job_starts(
     root: Path, verb: str, closes: Callable[[dict[str, object], str], bool]
-) -> tuple[tuple[datetime, int | None] | None, datetime | None] | None:
+) -> tuple[tuple[datetime, int | None] | None, datetime | None, str] | None:
     """capture.jsonl read for one job: (its open start and recorded pid, or None
-    when every start has its closing record; its latest start, or None when none
-    was ever recorded). None when capture.jsonl cannot be read."""
+    when every start has its closing record; the start of its latest run, or None
+    when none was ever recorded; how the latest run that did its work ended).
+    None when capture.jsonl cannot be read.
+
+    A REFUSAL ENDS ONLY ITS OWN START, the newest one (#1706). Closing every start
+    hid a killed run behind the refused run that came after it. A run that did its
+    work closes them all: it redid what a killed one before it left.
+    """
     try:
         text = (root / "logs" / "capture.jsonl").read_text(encoding="utf-8")
     except OSError:
         return None
-    open_start: tuple[datetime, int | None] | None = None
+    open_starts: list[tuple[datetime, int | None]] = []
     last_start: datetime | None = None
+    ran: tuple[datetime, str] | None = None
     for line in text.splitlines():
         if f'"{verb}' not in line:
             continue
@@ -1112,11 +1125,18 @@ def _job_starts(
             if moment is None:
                 continue
             pid = _START_PID.match(message)
-            open_start = (moment, int(pid.group(1)) if pid else None)
+            open_starts.append((moment, int(pid.group(1)) if pid else None))
             last_start = moment
         elif closes(record, message):
-            open_start = None
-    return open_start, last_start
+            newest = open_starts.pop() if open_starts else None
+            if message.startswith(f"{verb}: refused: "):
+                continue
+            open_starts.clear()
+            if newest is not None:
+                ran = (newest[0], message)
+    if ran is not None:
+        last_start = ran[0]
+    return open_starts[-1] if open_starts else None, last_start, ran[1] if ran else ""
 
 
 def _hook_unfinished(config: Config, home: Path) -> tuple[bool, str, bool]:

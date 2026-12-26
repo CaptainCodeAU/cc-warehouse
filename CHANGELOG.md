@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+`ccw doctor` says how many items the last sweep, repair or archive run failed on, instead of only "finished", and a killed run is no longer hidden by a refused run after it. Neither changes its exit code.
+
 A session that moved to another folder while it ran is filed under the project it began in. Before, the session-end hook used the folder it ended in and the sweep the one it began in, so some sessions were in two projects. Folders already in the archive stay as they are.
 
 A session whose account-owner lines were removed and that then gained a short turn is archived at once. Its file was smaller than the archived copy, so the new turn was refused until the file outgrew it.

@@ -147,6 +147,39 @@ def test_a_lock_refusal_after_the_start_ends_that_invocation(
     assert check.ok, check.detail
 
 
+def test_a_refused_run_does_not_hide_the_killed_one_before_it(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """#1706: only the refused run's own start is ended by its refusal."""
+    config = _configure(ccw_env, tmp_path / "archive")
+    _started(config, seconds_ago=7200)
+    _started(config, seconds_ago=3600)
+    _record(config, 3599, "error", "sweep: refused: lock held by a live holder")
+    assert not _check(config, Path(ccw_env["HOME"])).ok
+
+    _started(config, seconds_ago=1800)
+    _finished(config, seconds_ago=1700)
+    assert _check(config, Path(ccw_env["HOME"])).ok
+
+
+def test_a_finished_sweep_with_failures_says_how_many_and_never_blocks(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """#1691: 767 failed items read as `ok ... and finished`."""
+    config = _configure(ccw_env, tmp_path / "archive")
+    _started(config, seconds_ago=7200)
+    summary = "sweep: 30810 items, 59 stored, 72 with sidecars, 767 failed"
+    _record(config, 5000, "error", summary)
+    _started(config, seconds_ago=3600)
+    _record(config, 3599, "error", "sweep: refused: lock held by a live holder")
+
+    check = _check(config, Path(ccw_env["HOME"]))
+
+    assert "767 failed" in check.detail
+    assert not check.ok
+    assert not check.blocking
+
+
 def test_an_older_finish_does_not_cover_a_newer_start(
     ccw_env: dict[str, str], tmp_path: Path
 ) -> None:
