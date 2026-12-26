@@ -129,6 +129,22 @@ class Pair:
         }
         self.write(root, "_heartbeat.json", json.dumps(row).encode())
 
+    def ready(
+        self,
+        day: int = 0,
+        *,
+        sent: bool = True,
+        mac: dict[str, object] | None = None,
+        server: dict[str, object] | None = None,
+    ) -> None:
+        """All of a night but the compare itself."""
+        start = FIRST_NIGHT + timedelta(days=day)
+        self.clock[0] = start + timedelta(minutes=30)
+        if sent:
+            self.send()
+        self.beat(self.mac, start, **(mac or {}))
+        self.beat(self.server, start + timedelta(hours=3), **(server or {}))
+
     def night(
         self,
         day: int = 0,
@@ -141,12 +157,7 @@ class Pair:
     ) -> compare.Night:
         """One night: the Mac's sweep 2:00 to 2:20, a send at 2:30, the server's sweep
         at 5:00. Neither archive nor the machine's folder is touched by the compare."""
-        start = FIRST_NIGHT + timedelta(days=day)
-        self.clock[0] = start + timedelta(minutes=30)
-        if sent:
-            self.send()
-        self.beat(self.mac, start, **(mac or {}))
-        self.beat(self.server, start + timedelta(hours=3), **(server or {}))
+        self.ready(day, sent=sent, mac=mac, server=server)
         roots = (self.mac, self.server, self.place)
         before = [seen(root) for root in roots]
         try:

@@ -29,9 +29,11 @@ from cc_warehouse import (
     build,
     capture,
     catalog,
+    compare,
     doctor,
     holds,
     import_tree,
+    intake,
     migrate,
     notify,
     parallel,
@@ -40,6 +42,7 @@ from cc_warehouse import (
     reindex,
     relocate,
     search,
+    send,
     sending,
     share,
     status,
@@ -79,6 +82,8 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("verify", "re-hash objects and cross-check the catalog"),
     ("archive", "build (or --verify) the archive-first tree at --to DIR"),
     ("holds", "of `sha256 TAB path` lines on stdin, print those the archive holds"),
+    ("intake", "on the server: take in what a machine sent (--at DIR)"),
+    ("compare", "on the server: compare 2 archives and count the night"),
     ("reindex", "rebuild catalog.sqlite from the archive tree alone"),
     ("search", "find sessions by words, across every machine's archive (--update)"),
     ("send", "send new files to the server, and say if it holds them (--all, --dry-run)"),
@@ -2999,6 +3004,78 @@ def _run_send(args: Sequence[str]) -> int:
     return answer.code
 
 
+def _folders_named(args: Sequence[str], verb: str, names: Sequence[str]) -> list[Path] | None:
+    """The folders these required flags name, or None once the fault is told."""
+    found: list[Path] = []
+    for name in names:
+        raw = _flag_value(args, name)
+        if not raw:
+            print(f"Error: {verb} requires --{name} DIR", file=sys.stderr)
+            return None
+        found.append(Path(raw).expanduser())
+    return found
+
+
+def _run_intake(args: Sequence[str]) -> int:
+    """`ccw intake --at DIR` (#11540): the server takes in each finished batch. Counts
+    only on stdout; the names are in the receipt, which the machine reads back. Exit 0
+    when all of it is held or there was nothing, 1 when a file is not, 2 on a wrong
+    call. Another intake at work is a skip, exit 0: the timer comes round again."""
+    named = _folders_named(args, "intake", ("at",))
+    if named is None:
+        return 2
+    place = named[0]
+    if not (place / intake.DROP_DIR).is_dir():
+        print(f"Error: no {intake.DROP_DIR}/ folder in {place}", file=sys.stderr)
+        return 2
+    try:
+        receipts = intake.take(place)
+    except send.Busy as exc:
+        print(f"intake: skipped: {exc}")
+        return 0
+    except OSError as exc:
+        print(f"intake: stopped: {exc}", file=sys.stderr)
+        return 1
+    for one in receipts:
+        end = f", {one.error}" if one.error else ""
+        said = "yes" if one.ok else "no"
+        print(f"intake: {one.batch}: {said}, {one.held} of {one.listed} held{end}")
+    if not receipts:
+        print("intake: nothing new")
+    return 0 if all(one.ok for one in receipts) else 1
+
+
+def _unzstd(path: Path) -> bytes:
+    """A `.zst` file's bytes, from the zstd program. Python 3.13 has no reader for it."""
+    done = subprocess.run(["zstd", "-dcq", "--", str(path)], capture_output=True, check=True)
+    return done.stdout
+
+
+def _run_compare(args: Sequence[str]) -> int:
+    """`ccw compare` (#11540): the night's line on stdout, then a `phone: ` line that holds
+    counts and fixed words only. Exit 0 for a clean night, 1 for one that is not, 2 when
+    the call is wrong and no night was counted."""
+    named = _folders_named(args, "compare", ("mac", "server", "at", "state"))
+    if named is None:
+        return 2
+    mac, server, place, state = named
+    try:
+        night = compare.night(
+            mac,
+            server,
+            place,
+            state,
+            zone=_flag_value(args, "zone") or _load(()).archive_timezone,
+            unpack=_unzstd,
+        )
+    except ValueError as exc:
+        print(f"Error: compare: {exc}", file=sys.stderr)
+        return 2
+    print(night.line())
+    print(f"phone: {night.phone_line()}")
+    return 0 if night.clean else 1
+
+
 def _run_reindex(args: Sequence[str]) -> int:
     """`ccw reindex [--from DIR] [--to DIR] [--dry-run]` (ticket 27, slice 27.1).
 
@@ -3643,6 +3720,20 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         ),
         False,
     ),
+    "intake": (
+        (("--at DIR", "the machine's folder on the server, the one that holds drop/ (required)"),),
+        False,
+    ),
+    "compare": (
+        (
+            ("--mac DIR", "the archive the Mac writes, best a snapshot; only read (required)"),
+            ("--server DIR", "the archive the server writes; only read (required)"),
+            ("--at DIR", "the machine's folder on the server, for its receipts (required)"),
+            ("--state DIR", "where the count of clean nights is kept (required)"),
+            ("--zone NAME", "IANA zone both archives are marked with (default: the config's)"),
+        ),
+        False,
+    ),
     "reindex": (
         (
             ("--from DIR", "the archive tree to read (default: [archive_root])"),
@@ -3894,6 +3985,10 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_archive(args)
     if verb == "holds":
         return _run_holds(args)
+    if verb == "intake":
+        return _run_intake(args)
+    if verb == "compare":
+        return _run_compare(args)
     if verb == "reindex":
         return _run_reindex(args)
     if verb == "share":
