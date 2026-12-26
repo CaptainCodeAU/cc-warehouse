@@ -578,6 +578,24 @@ def test_sweep_refuses_before_any_write(ccw_env: dict[str, str], tmp_path: Path)
     assert not (warehouse_root(ccw_env) / "objects").exists()
 
 
+@pytest.mark.parametrize("ended", (False, True))
+def test_a_dry_run_gives_the_real_runs_refusal(
+    ccw_env: dict[str, str], tmp_path: Path, ended: bool
+) -> None:
+    """#1663: it listed what would be stored, for a run that stores nothing."""
+    target = tmp_path / "archive"
+    stale_tree(target)
+    configure(ccw_env, target, keep_objects=True)
+    write_transcript(ccw_env, basic_session(session_id=UUID_A), session_id=UUID_A)
+    verb = ["sweep", "--ended"] if ended else ["sweep"]
+    planned = run_ccw([*verb, "--dry-run"], ccw_env)
+    real = run_ccw(verb, ccw_env)
+    refusal = [line for line in real.err.splitlines() if MARKER in line]
+    assert refusal and [ln for ln in planned.err.splitlines() if MARKER in ln] == refusal
+    assert planned.code == real.code == 1
+    assert "would-store" not in planned.out
+
+
 def test_sweep_refusal_is_in_the_library_not_only_the_verb(tmp_path: Path) -> None:
     target = tmp_path / "archive"
     target.mkdir()

@@ -822,6 +822,13 @@ def _run_sweep(args: Sequence[str]) -> int:
         # A rehearsal, not a run. sweep.plan takes no lock and opens the catalog
         # read-only, so a dry-run on a warehouse that does not exist yet leaves
         # it that way (ticket 23; test_dry_run_on_a_fresh_root_creates_no_warehouse).
+        # An archive folder a real run would refuse is refused here too, in the same
+        # words: a plan for a run that cannot happen is a false answer (#1663).
+        refused = archive.root_refusal(config)
+        if refused is not None:
+            for outcome in refused.outcomes:
+                print(f"sweep refused: {outcome.detail}", file=sys.stderr)
+            return 1
         planned = BatchReport(
             tuple(
                 outcome
@@ -2472,17 +2479,17 @@ def _run_sweep_ended(args: Sequence[str]) -> int:
         return 1
     config = load_config()
     sources = [Path.home() / ".claude" / "projects", *config.extra_sources]
+    refused = archive.root_refusal(config)
+    if refused is not None:
+        for outcome in refused.outcomes:
+            print(f"ended: refused: {outcome.detail}", file=sys.stderr)
+        return 1
     if "--dry-run" in args:
         paths = ended.waiting(config, sources)
         for path in paths:
             print(f"  would-store: {path}")
         print(f"ended --dry-run: {len(paths)} session(s) would be saved, 0 written")
         return 0
-    refused = archive.root_refusal(config)
-    if refused is not None:
-        for outcome in refused.outcomes:
-            print(f"ended: refused: {outcome.detail}", file=sys.stderr)
-        return 1
     if store.lock_is_held(config.root, "sweep") or not store.acquire_lock(
         config.root, _ENDED_LOCK
     ):
