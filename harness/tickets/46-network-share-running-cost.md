@@ -143,3 +143,8 @@ saving is measured against a real baseline rather than an estimate.
     2 Dec 4 h 42 min (36,760, 0 failed). Under the 6 h bar #1681 set, so #1681 closes;
     its daily one-seventh rotation was replaced by the weekly `ccw archive --verify`
     (DESIGN 15, 29 Nov). Released as 0.1.6 on 2 Dec; the box rollout is dotfiles-main's (RELEASING step 7).
+  - MEASURED 2026-12-26 (capture.jsonl, the live hook's own saves from 19 to 26 Dec, #1672):
+    drawing a session's pages on the share took a median of 3.3 s over 435 draws, the longest
+    283 s; 2 of the 435 were over 120 s. Copying what lies beside a session took up to 437 s,
+    5 times over 120 s. So a very large session does not fit doctor's 120 s grace, and need
+    not: doctor leaves a save that is still moving alone (`_pipeline_in_flight`).
