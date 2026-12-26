@@ -200,6 +200,79 @@ def test_a_linked_folder_in_a_batch_is_refused(world: World, tmp_path: Path) -> 
     assert (outside / "x.txt").exists()
 
 
+def test_a_batch_whose_files_folder_is_a_link_is_refused_whole(
+    world: World, tmp_path: Path
+) -> None:
+    rel = f".claude/{PROJECT}/x.txt"
+    folder = bad_batch(world, [(rel, b"data")])
+    outside = tmp_path / "another-machines-files"
+    (folder / "files").rename(outside)
+    (folder / "files").symlink_to(outside)
+    receipt = intake.take(world.place)[-1]
+    assert (receipt.ok, receipt.unlisted) == (False, ())
+    assert "link" in receipt.error
+    assert (outside / rel).read_bytes() == b"data"
+
+
+def test_one_line_that_cannot_be_read_does_not_stop_later_batches(world: World) -> None:
+    deep = b'{"session-owner": ' + b"[" * 200_000 + b"\n"
+    receipt = then(world, line("a") + line("b"), line("b") + deep)
+    assert not receipt.ok
+    assert state(receipt) == intake.ERROR
+    assert world.kept(SESSION) == line("a") + line("b")
+    world.write(SESSION, line("a") + line("b") + line("c"))
+    assert world.round().ok
+
+
+def test_a_batch_that_cannot_be_moved_aside_does_not_stop_later_ones(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.replace
+    world.send()
+    (stuck,) = (world.place / "drop").glob("batch-*")
+
+    def refuse(source: Path, target: Path) -> None:
+        if Path(source) == stuck:
+            raise PermissionError(13, "Permission denied")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    store.take_write_faults()
+    assert intake.take(world.place)[-1].ok
+    world.write(MEMORY, b"new")
+    assert world.round().ok
+    assert stuck.is_dir()
+    assert world.kept(MEMORY) == b"new"
+    assert any(stuck.name in message for _, message in store.take_write_faults())
+
+
+def test_a_batch_dated_in_the_future_does_not_end_one_on_its_way(world: World) -> None:
+    bad_batch(world, [], "batch-99991231T235959999999Z-abcdef")
+    on_its_way = world.place / "drop" / "batch-20260102T000000000000Z-abcdef"
+    on_its_way.mkdir()
+    intake.take(world.place)
+    assert on_its_way.is_dir()
+
+
+@pytest.mark.parametrize("file_first", [True, False])
+def test_a_file_where_a_folder_is_and_the_other_way_round(
+    world: World, tmp_path: Path, file_first: bool
+) -> None:
+    """Neither can take the other's place, so the later one is kept beside it."""
+    as_file, below = f"{PROJECT}/thing", f"{PROJECT}/thing/x.txt"
+    first, second = (as_file, below) if file_first else (below, as_file)
+    world.write(first, b"first")
+    assert world.round().ok
+    (world.home / PROJECT / "thing").rename(tmp_path / "gone")
+    world.write(second, b"second")
+    receipt = world.round()
+    assert receipt.ok
+    assert state(receipt, second) == intake.CLASH
+    assert world.kept(first) == b"first"
+    assert beside(world, "clash", second) == [b"second"]
+    assert world.round(full=True).ok
+
+
 def test_names_that_differ_only_in_case_are_refused(world: World) -> None:
     one, two = f".claude/{PROJECT}/Notes.txt", f".claude/{PROJECT}/notes.txt"
     folder = bad_batch(world, [(one, b"same")])

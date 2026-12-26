@@ -4,6 +4,7 @@ Everything here is made up, inside the test's own folder."""
 
 import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -320,6 +321,8 @@ def test_every_send_has_a_new_batch_name(world: World) -> None:
     names = [name for _ in range(5) for name in world.send().batches]
     assert len(set(names)) == 5
     assert names == sorted(names)
+    # What the server's gate accepts as a batch's name.
+    assert all(re.fullmatch(r"batch-[A-Za-z0-9-]{8,80}", name) for name in names)
 
 
 def test_a_send_is_cut_into_batches_of_a_limited_size(world: World) -> None:
@@ -513,6 +516,27 @@ def test_a_full_drop_folder_fails_the_send_and_says_so(
             world.send()
     assert world.lists() == []
     assert world.send().copied == len(GOOD)
+
+
+def test_a_name_too_long_to_copy_does_not_stop_the_rest(world: World) -> None:
+    """Legal on the machine, but with the temporary ending a copy needs, too long."""
+    rel = f"{PROJECT}/{'n' * 250}"
+    world.write(rel, b"x")
+    sent = world.send()
+    assert [(row.path, row.why) for row in sent.not_sent] == [
+        (f".claude/{rel}", send.LONG_NAME)
+    ]
+    assert sent.copied == len(GOOD)
+
+
+def test_a_history_line_nested_too_deep_does_not_stop_the_send(world: World) -> None:
+    nested = b'{"sessionId": "x", "pastedContents": ' + b"[" * 200_000 + b"\n"
+    world.write("history.jsonl", GOOD["history.jsonl"] + nested)
+    sent = world.send()
+    assert [(row.path, row.why) for row in sent.not_sent] == [
+        (".claude/paste-cache", send.UNREADABLE)
+    ]
+    assert sent.copied == len(GOOD) - 1
 
 
 def test_the_second_send_waits_for_the_first(world: World) -> None:

@@ -13,6 +13,9 @@ One folder per machine, all of it on one filesystem, because files move by renam
 The machine can only add to drop/, and nothing it sent is trusted: every path is
 checked again, and a file is held only when its bytes were read here and match.
 Nothing is ever removed: a batch that is done moves aside.
+
+What the way in must guarantee: when a batch's list is there, no copy into that
+batch is still open. A kept file is the very file that was sent, moved.
 """
 
 import json
@@ -167,6 +170,9 @@ class _Batch:
         new = self._checked(source, one, found)
         if new is None:
             return DAMAGED, ""
+        if self._blocked(keep):
+            whole = new if isinstance(new, bytes) else new.read_bytes()
+            return self._beside(one, new, whole if _only_grows(one.path) else None), ""
         if not os.path.lexists(keep):
             _put(new, keep, one.mtime_ns)
             return HELD, ""
@@ -185,6 +191,14 @@ class _Batch:
             os.link(keep, older)
         _put(new, keep, one.mtime_ns)
         return HELD, ""
+
+    def _blocked(self, keep: Path) -> bool:
+        """A folder where this file goes, or a file where one of its folders goes."""
+        if keep.is_dir():
+            return True
+        top = self.place / KEEP_DIR
+        above = [folder for folder in keep.parents if top in folder.parents]
+        return any(folder.exists() and not folder.is_dir() for folder in above)
 
     def _checked(
         self, source: Path, one: send.Listed, found: os.stat_result
@@ -295,6 +309,8 @@ def _take(place: Path, folder: Path) -> Receipt:
     try:
         if not send.inside(folder, send.LIST_FILE):
             raise ValueError("the list is a link")
+        if not send.inside(folder, send.FILES_DIR):
+            raise ValueError("the files folder is a link")
         data = (folder / send.LIST_FILE).read_bytes()
         made = send.read_list(data)
         if made.batch != folder.name:
@@ -314,7 +330,7 @@ def _take(place: Path, folder: Path) -> Receipt:
         if not why:
             try:
                 state, why = batch.settle(one)
-            except (OSError, ValueError, OverflowError) as exc:  # R10: name it, go on
+            except Exception as exc:  # noqa: BLE001 - R10: name it, and go on
                 state, why = ERROR, f"{type(exc).__name__}: {exc}"
         if state != HELD:
             held = state in _HELD_STATES
@@ -335,13 +351,18 @@ def _take(place: Path, folder: Path) -> Receipt:
 
 
 def _set_aside(place: Path, folder: Path) -> None:
+    """Move a batch out of the way. One that will not move is named, tried again next
+    time, and never stops the batches after it."""
     target = place / DONE_DIR / folder.name
     target.parent.mkdir(parents=True, exist_ok=True)
     count = 1
     while os.path.lexists(target):
         count += 1
         target = target.with_name(f"{folder.name}.{count}")
-    os.replace(folder, target)
+    try:
+        os.replace(folder, target)
+    except OSError as exc:
+        store.note_write_fault(f"a batch could not be moved aside: {folder}: {exc}")
 
 
 def receipt_bytes(place: Path) -> bytes | None:
@@ -395,9 +416,12 @@ def take(place: Path) -> tuple[Receipt, ...]:
                 os.sync()
             _set_aside(place, folder)
         # A machine sends one batch at a time, so one with no list that is older
-        # than a finished batch was cut, and will never be finished.
+        # than a finished batch was cut, and will never be finished. A name dated
+        # after now says nothing about which came first.
+        until = send.batch_time(send.now())
+        newest = max((name for name in taken if name < until), default="")
         for folder in unfinished:
-            if folder.name < max(taken, default=""):
+            if folder.name < newest:
                 _set_aside(place, folder)
         return tuple(out)
     finally:

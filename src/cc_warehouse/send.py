@@ -9,9 +9,10 @@ send can leave it out. It holds nothing that matters: without it everything is
 sent again, and a full send reads and hashes every file whatever the note says.
 
 READ-ONLY toward the source, always. The drop folder is a plain folder here; the
-network copy takes the place of `_copy` later.
+network copy takes the place of `_copy_files` later.
 """
 
+import errno
 import fnmatch
 import hashlib
 import json
@@ -79,6 +80,7 @@ LINK = "a link, never followed"
 NOT_A_FILE = "not a plain file"
 UNREADABLE = "could not be read"
 GONE = "gone before it was copied"
+LONG_NAME = "its name is too long to copy"
 # Copies Claude kept of files it changed (file-history/), counted and not named: most
 # belong to packed sessions, and a name for each would swamp the list.
 REFUSED_REAL_NAME = "refused real name"
@@ -366,14 +368,15 @@ def _walk(home: Home, rel: str, not_sent: list[NotSent]) -> Iterator[str]:
             not_sent.append(NotSent(f"{home.name}/{path}", UNREADABLE))
 
 
-def _pastes_named(home: Home) -> frozenset[str]:
+def _pastes_named(home: Home, not_sent: list[NotSent]) -> frozenset[str]:
     """The paste-cache files this home's history points at, as the archive takes."""
     history = home.path / HISTORY_FILE
-    if history.is_symlink():
+    if history.is_symlink() or not history.exists():
         return frozenset()
     try:
         named = archive.paste_hashes_by_session(history.read_bytes())
-    except OSError:
+    except (OSError, RecursionError):
+        not_sent.append(NotSent(f"{home.name}/{PASTE_DIR}", UNREADABLE))
         return frozenset()
     return frozenset(f"{PASTE_DIR}/{one}.txt" for hashes in named.values() for one in hashes)
 
@@ -473,7 +476,7 @@ def _real_names(transcripts: Iterable[Path]) -> dict[str, set[str]]:
 
 def _candidates(home: Home, not_sent: list[NotSent]) -> Iterator[str]:
     """Every file of a home that may be sent; each one that may not is named."""
-    pastes = _pastes_named(home)
+    pastes = _pastes_named(home, not_sent)
     for place in (*PLACES, HISTORY_FILE):
         top = home.path / place
         if top.is_symlink():
@@ -562,10 +565,15 @@ def utc_now() -> str:
     return _utc(now()).isoformat()
 
 
+def batch_time(at: float) -> str:
+    """The start of a batch's name, so names sort by time."""
+    return f"batch-{_utc(at):%Y%m%dT%H%M%S%fZ}"
+
+
 def _batch_name(at: float) -> str:
-    """Never used twice, and sorted by time: a second copy into one batch would not
-    replace a file and would still look like a success."""
-    return f"batch-{_utc(at):%Y%m%dT%H%M%S%fZ}-{secrets.token_hex(3)}"
+    """Never used twice: a second copy into one batch would not replace a file and
+    would still look like a success."""
+    return f"{batch_time(at)}-{secrets.token_hex(3)}"
 
 
 def _cut(
@@ -601,10 +609,26 @@ def _copy(home: Home, one: Listed, batch: Path) -> str | None:
     except OSError:
         return UNREADABLE
     target = batch / FILES_DIR / one.path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    store.atomic_write(target, data)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        store.atomic_write(target, data)
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return LONG_NAME  # this file's own fault: the others can still go
+        raise
     os.utime(target, ns=(one.mtime_ns, one.mtime_ns))
     return None
+
+
+def _copy_files(homes: Mapping[str, Home], files: Iterable[Listed], batch: Path) -> list[NotSent]:
+    """The whole copy step of one batch: put these files under its files/ folder, and
+    name each one that could not be read. The one place that knows how files travel."""
+    left: list[NotSent] = []
+    for one in files:
+        why = _copy(homes[one.path.partition("/")[0]], one, batch)
+        if why:
+            left.append(NotSent(one.path, why))
+    return left
 
 
 def _send_batch(
@@ -621,28 +645,22 @@ def _send_batch(
     name = _batch_name(at)
     batch = drop / name
     batch.mkdir(parents=True)
-    left: dict[str, NotSent] = {}
-    copied = 0
-    for one in files:
-        if one.path not in new:
-            continue
-        why = _copy(homes[one.path.partition("/")[0]], one, batch)
-        if why:
-            left[one.path] = NotSent(one.path, why)
-        else:
-            copied += 1
+    to_copy = [one for one in files if one.path in new]
+    left = _copy_files(homes, to_copy, batch)
+    gone = {one.path for one in left}
     made = BatchList(
         batch=name,
         made=_utc(at).isoformat(),
         full=full,
-        files=tuple(one for one in files if one.path not in left),
-        not_sent=(*not_sent, *left.values()),
+        files=tuple(one for one in files if one.path not in gone),
+        not_sent=(*not_sent, *left),
         unknown=unknown,
     )
     data = made.to_bytes()
+    # The very last write: from here on the batch is the server's.
     store.atomic_write(batch / LIST_FILE, data)
     waiting = _Waiting(store.sha256_hex(data), at, {one.path: one for one in made.files})
-    return made, waiting, copied
+    return made, waiting, len(to_copy) - len(left)
 
 
 def _wait_for_lock(note_root: Path, wait_seconds: float) -> None:
