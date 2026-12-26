@@ -486,6 +486,22 @@ def test_a_failed_head_is_counted_unfiled_and_does_not_keep_the_night_owed(
     assert folders_named(root, UUID_A)
 
 
+def test_the_sweeps_summary_counts_a_folder_held_for_repair(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Build and `ccw archive` said so, the sweep did not (#1651)."""
+    root = configure(ccw_env, tmp_path)
+    seed(ccw_env, UUID_A)
+    first = run_cli(["sweep"])
+    assert "held for repair" not in first.out
+    [folder] = folders_named(root, UUID_A)
+    (folder / "manifest.json").write_text("not json", encoding="utf-8")
+    seed(ccw_env, UUID_B)
+    result = run_cli(["sweep"])
+    assert result.code == 0, result.err
+    assert "0 failed, 1 held for repair" in result.out
+
+
 def test_unfiled_is_carried_when_the_sweep_runs_no_build(
     ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

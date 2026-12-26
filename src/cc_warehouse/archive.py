@@ -3644,7 +3644,8 @@ class RootGuard:
         not_attempted = left - 1 if self.in_flight is not None else left
         detail = (
             f"archive root lost at {when}: {self.lost_problem}; waited {minutes} min and it"
-            f" did not come back; {not_attempted} item(s) not attempted"
+            f" did not come back; {not_attempted} item(s) not looked at,"
+            " unchanged ones included"
         )
         if self.in_flight is not None:
             detail += f"; {self.in_flight} failed as the root vanished"

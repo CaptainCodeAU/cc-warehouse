@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A sweep's summary counts folders held for repair, and a sweep that stopped early says its count of files left includes unchanged ones.
+
 Reading a session takes far less processor time: characters that cannot be written to a file are now looked for in one pass. The result is the same.
 
 New commands for the server, used by nothing yet: `ccw intake` takes in what `ccw send` left and writes the receipt, and `ccw compare` compares two archives and counts the clean nights.

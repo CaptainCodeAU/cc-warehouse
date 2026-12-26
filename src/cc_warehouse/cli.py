@@ -957,6 +957,7 @@ def _sweep_body(
     # check of every folder is most of a night's cost on the share.
     owed = config.archive_root is not None and archive.archive_owed(config.root)
     unfiled: int | None = None
+    held = 0
     if not lost and (stored or archived_sidecars or owed):
         build_started = datetime.now(UTC)
         # cc-warehouse #8701: re-hash only the folders a writer marked since the
@@ -989,6 +990,7 @@ def _sweep_body(
         unfiled = sum(
             1 for o in build_report.outcomes if o.action in ("error", build.HELD)
         )
+        held = sum(1 for o in build_report.outcomes if o.action == build.HELD)
         # A build that found its lock held built nothing: it is not recorded,
         # and `unfiled` carries the last count (review finding 3). A build that
         # ran IS recorded even when a head failed: the failure is counted in
@@ -1041,6 +1043,7 @@ def _sweep_body(
     )
     summary = (
         f"{items} items, {stored} stored{sidecar_note}, {len(failures)} failed{pause_note}"
+        + (f", {held} held for repair" if held else "")
     )
     if lost:
         summary += "; stopped: " + "; ".join(o.detail for o in lost)

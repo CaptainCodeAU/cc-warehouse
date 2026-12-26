@@ -207,7 +207,7 @@ def test_root_never_returns_stops_with_one_line(
     lines = [line for line in result.err.splitlines() if line.strip()]
     assert len(lines) == 1, result.err
     assert lines[0].startswith("sweep stopped:"), lines[0]
-    assert "3 item(s) not attempted" in lines[0], lines[0]
+    assert "3 item(s) not looked at" in lines[0], lines[0]
     assert "MISSING" in lines[0], lines[0]
     for uuid in (UUID_B, UUID_C, UUID_D):
         assert uuid not in result.err
@@ -242,7 +242,7 @@ def test_root_returns_as_a_bare_mount_point_and_nothing_is_written_into_it(
 
     assert result.code != 0
     assert result.err.startswith("sweep stopped:"), result.err
-    assert "2 item(s) not attempted" in result.err
+    assert "2 item(s) not looked at" in result.err
     assert list(share.root.iterdir()) == []
 
 

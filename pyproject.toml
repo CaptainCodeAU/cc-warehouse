@@ -116,6 +116,8 @@ exclude = ["MEMORY", "Plans", "temp", "tools", ".claude", ".github", "plugins", 
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A passed run keeps no folder: the big-file tests left about 2 GB behind each (#1656).
+tmp_path_retention_policy = "failed"
 
 [tool.pyright]
 include = ["src", "tests"]

@@ -371,8 +371,8 @@ clean (verified in a test sandbox). Now:
   `logs/capture.jsonl`: each names a write the drive damaged, or a copy that was mended.
 - **An unreadable `manifest.json` is never replaced, and the folder is HELD.**
   `ccw build`, every sweep and the weekly `ccw archive --to` job skip that folder,
-  write a `writer-held` line to `logs/capture.jsonl` (build and the archive job also say
-  `N held for repair` in their summary; the sweep's own summary does not), and do NOT
+  write a `writer-held` line to `logs/capture.jsonl` (each also says
+  `N held for repair` in its summary), and do NOT
   fail their run for it. `ccw repair` then counts the folder in
   `repair-summary` and raises its one alert, even when the folder is outside its
   25-folder sample. It stays held until a human fixes or removes the manifest.
