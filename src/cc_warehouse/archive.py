@@ -3481,6 +3481,9 @@ ROOT_WAIT_CAP_SECONDS = 15 * 60.0
 # from; the outcome action of a run stopped because it did not.
 ROOT_PAUSED = "archive-root-paused"
 ROOT_LOST = "archive-root-lost"
+# What a network drive that is still there answers now and then: 5 I/O error, 22 invalid
+# argument, 57 socket not connected (macOS numbers).
+_DRIVE_HICCUP = re.compile(r"\[Errno (?:5|22|57)\]")
 
 # The two injection points, so a test swaps the clock instead of sleeping for
 # fifteen real minutes. Read at call time, never bound as defaults.
@@ -3591,7 +3594,8 @@ class RootGuard:
             config.archive_root, config.archive_timezone, warehouse_root=config.root
         )
         if problem is None:
-            return outcome
+            # One more try, no wait, for the drive's own passing errors only (#1698).
+            return attempt() if _DRIVE_HICCUP.search(repr(outcome)) else outcome
         if not self._wait(item):
             self.in_flight = item
             raise RootLost(item)

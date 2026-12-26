@@ -319,6 +319,41 @@ def test_an_ordinary_item_failure_with_the_root_fine_never_waits(
     assert cataloged(ccw_env) == {UUID_A, UUID_C}
 
 
+@pytest.mark.parametrize(("number", "times", "tries"), [(22, 1, 2), (5, 9, 2), (13, 9, 1)])
+def test_a_drive_error_with_the_root_fine_is_tried_once_more(
+    ccw_env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    number: int,
+    times: int,
+    tries: int,
+) -> None:
+    """#1698: once more at once for a drive's own error, never for another, never twice."""
+    configure(ccw_env, tmp_path)
+    seed(ccw_env, UUID_A, UUID_B)
+    fake = FakeTime()
+    install(monkeypatch, fake)
+    real = capture_module.capture_transcript
+    seen: list[str] = []
+
+    def wrapped(config: object, path: Path, *, session_id: object, cwd: object) -> object:
+        if path.stem == UUID_B:
+            seen.append(path.stem)
+            if len(seen) <= times:
+                raise OSError(number, "a drive error")
+        return real(config, path, session_id=session_id, cwd=cwd)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(capture_module, "capture_transcript", wrapped)
+
+    result = run_cli(["sweep"])
+
+    assert len(seen) == tries
+    assert fake.sleeps == []
+    saved = tries > times
+    assert result.code == (0 if saved else 1)
+    assert cataloged(ccw_env) == ({UUID_A, UUID_B} if saved else {UUID_A})
+
+
 def test_no_archive_root_configured_means_no_checks_at_all(
     ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
