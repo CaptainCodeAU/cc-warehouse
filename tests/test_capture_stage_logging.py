@@ -109,6 +109,31 @@ def test_transient_lock_contention_on_add_session_is_retried_and_recovers(
     assert not log_path.exists() or "add_session" not in log_path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("step", ("open_catalog", "_existing_short", "_resolve"))
+def test_a_locked_catalog_before_the_first_write_is_retried_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """A real session's save gave up here on 26 Dec 2026, after one wait, and stayed
+    unsaved until a later run found it."""
+    config, source = _capture_config(tmp_path)
+    module = catalog if step == "open_catalog" else capture
+    real = getattr(module, step)
+    calls: list[int] = []
+
+    def flaky(*args: object, **kwargs: object) -> object:
+        calls.append(1)
+        if len(calls) < 3:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, step, flaky)
+
+    result = capture.capture_transcript(config, source, session_id="s1", cwd="/home/a")
+
+    assert result.action == "stored"
+    assert len(calls) == 3
+
+
 def test_lock_contention_retries_are_bounded_then_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

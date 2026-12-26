@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A save that finds the catalog busy at its first steps tries 3 times, as its last steps already did, instead of leaving the session for the next sweep.
+
 `ccw sweep --dry-run` (and `--ended --dry-run`) gives the refusal a real run would give when the archive folder is missing or not marked, and exits 1, instead of listing what would be stored.
 
 A session whose folder has an unreadable `manifest.json` is held for `ccw repair` when its pages are drawn at its end, as `ccw build` does, instead of failing with an alert.

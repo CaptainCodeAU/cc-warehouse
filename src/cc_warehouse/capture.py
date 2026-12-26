@@ -241,7 +241,9 @@ def _capture_locked(
     start: float,
     defer_companions: bool,
 ) -> CaptureResult:
-    existing = _existing_short(conn, digest)
+    # The steps before the first write wait for the catalog too: one that gave up after a
+    # single 5 s wait left the session for the nightly sweep (26 Dec 2026).
+    existing = _retry_on_lock_contention(lambda: _existing_short(conn, digest))
     if existing is not None:
         # Identity already stored (F1: decided by hash, never size). Inside the window
         # this is a duplicate SessionEnd invocation (silent); outside it, an unchanged
@@ -260,7 +262,9 @@ def _capture_locked(
     if config.keep_objects:
         store.put(config.root, data)
     parsed = parser.parse_session(data)
-    source, session_cwd, project_id = _resolve(conn, transcript_path, payload_cwd, parsed, now_iso)
+    source, session_cwd, project_id = _retry_on_lock_contention(
+        lambda: _resolve(conn, transcript_path, payload_cwd, parsed, now_iso)
+    )
     # The folder is named from the SAME uuid the catalog row will carry (the
     # hook's session_id stands in when the payload has none) and, failing
     # that, the short key the row will get, so every reader finds it there
@@ -1016,7 +1020,7 @@ def capture_transcript(
             digest, "", "error", None, _elapsed_ms(start), "capture lock unavailable"
         )
     try:
-        conn = catalog.open_catalog(config.root)
+        conn = _retry_on_lock_contention(lambda: catalog.open_catalog(config.root))
         try:
             return _capture_locked(
                 conn,
