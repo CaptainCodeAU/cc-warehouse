@@ -28,6 +28,21 @@ project's engage to-dos (the engage pane), not this file. `HANDOFF.md` is frozen
 recurring environment gotchas, read `harness/GOTCHAS.md`. For a closed ticket's full
 technical account, read its file in `harness/tickets/`.
 
+### 2026-12-26 - stage 2 begins, and an evening of old side faults
+
+Stage 2 of the one-server move (#11540) got its yes, and its 3 parts were built and reviewed:
+the batch code (990bb5d), the nightly compare (90c8be6) and `ccw send` (1a22c9f), with the
+server's `ccw intake` and `ccw compare` (a71506a). Nothing is switched on.
+
+The rest was side work for 0.1.16: `ccw sweep --ended` (4fb5a81), the drive guards for import and
+a build by hand (95fe395, 41c92eb, fa37678), a save that waits for a busy catalog (708f6cf), and
+project ids kept by a rebuilt catalog (a1f378a). `/wrap-up` went from 31.5 KB to 5.6 KB and one
+script (ce8ba58); this file's neighbour `CLAUDE.md` from 64 KB to 25 KB (617bb80).
+
+One slip: 41c92eb turned GitHub red, because only the related tests were run on a change to a
+shared guard; fa37678 mended it. Proof: the full suite, 4 shards, green on a1f378a at 9:27 PM.
+Next: see the captain's log (`engage-go handoff`).
+
 ### Eighty-sixth handoff, 2026-12-25 (cc-warehouse-main: the sweep reads less, and packed sessions lose nothing)
 
 - **Main goal set by the principal, 2026-12-25:** the move to one server (record #11540) comes
