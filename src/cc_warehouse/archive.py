@@ -1698,7 +1698,12 @@ def _current_manifest(
     manifest_path = directory / _MANIFEST
     try:
         manifest = cast(dict[str, object], json.loads(manifest_path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        return None
+    except OSError as exc:
+        # The drive failed, not the folder. It is built again either way, but unsaid, a
+        # second failure a moment later read as the first (#1700).
+        store.note_write_fault(f"read failed, folder built again: {manifest_path}: {exc}")
         return None
     if manifest.get("source_hash") != source_hash:
         return None

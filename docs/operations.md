@@ -368,7 +368,7 @@ clean (verified in a test sandbox). Now:
   archived JSONL is the source in `~/.claude` with some bytes turned to zero and nothing
   else different, and that source hashes to the catalog's head, repair writes the source
   back. Any other changed transcript stays held. Look for `write-fault` lines in
-  `logs/capture.jsonl`: each names a write the drive damaged, or a copy that was mended.
+  `logs/capture.jsonl`: each names a write the drive damaged, a copy that was mended, or a manifest the drive failed to read (its folder is built again).
 - **An unreadable `manifest.json` is never replaced, and the folder is HELD.**
   `ccw build`, every sweep and the weekly `ccw archive --to` job skip that folder,
   write a `writer-held` line to `logs/capture.jsonl` (each also says
