@@ -1012,6 +1012,10 @@ def _sweep_body(
             except OSError as exc:
                 # Not fatal: the next build runs the full check on every head.
                 print(f"sweep: {archive.CHECKED_FILE}: not recorded: {exc}", file=sys.stderr)
+    if lost and config.archive_root is not None and (stored or archived_sidecars):
+        # What this run stored has no pages yet, and the next sweep skips its hash: it
+        # must build even if it stores nothing itself (#1696).
+        archive.mark_owed(config.root, datetime.now(UTC))
     # TICKET 44b, and LAST for a reason: the two corpus-wide coverage figures
     # `ccw doctor` used to walk the whole archive for at every SessionStart are
     # measured here, once per sweep, AFTER the build above has rendered the
