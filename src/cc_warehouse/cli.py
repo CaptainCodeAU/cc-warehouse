@@ -1709,6 +1709,10 @@ def _render_session(session_key: str, rest: Sequence[str], *, open_flag: bool = 
             conn.execute("SELECT 1 FROM session WHERE short = ?", (short,)).fetchone() is not None
         )
         head = build.head_for_short(conn, short, config) if exists else None
+        if exists and head is None:
+            # Exit 0 with no word at all once read as a page that had been written (#8579).
+            print(f"nothing written: s:{short} {build.why_not_head(conn, short, config)}",
+                  file=sys.stderr)
     finally:
         conn.close()
     if not exists:

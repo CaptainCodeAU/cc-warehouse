@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+`ccw render --session` says so when it writes nothing, and names the session's current version. The exit code stays 0.
+
 `ccw doctor`'s `hook` line names the settings file it read.
 
 Commands that pick each session's current copy read the capture events once, so they stay fast on a list no newer `ccw` has written to yet.

@@ -690,6 +690,21 @@ def current_hash(conn: sqlite3.Connection, session_uuid: str, config: Config) ->
     return row[0] if row is not None else None
 
 
+def why_not_head(conn: sqlite3.Connection, short: str, config: Config) -> str:
+    """Why a stored version has no pages of its own, for `ccw render --session`."""
+    hidden, uuid = cast(
+        "tuple[int, str | None]",
+        conn.execute(
+            "SELECT hidden, session_uuid FROM session WHERE short = ?", (short,)
+        ).fetchone(),
+    )
+    current = current_hash(conn, uuid, config) if uuid is not None else None
+    row = conn.execute("SELECT short FROM session WHERE hash = ?", (current,)).fetchone()
+    if row is not None and row[0] != short:
+        return f"is not its session's current version, s:{row[0]} is"
+    return "is hidden (no summary and little work in it)" if hidden else "is not current"
+
+
 def _superseded_by(conn: sqlite3.Connection, head: _Head, config: Config) -> str | None:
     """The hash that has replaced `head` as its session's head since the snapshot,
     or None when `head` is still current.

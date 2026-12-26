@@ -125,6 +125,11 @@ class UncapturedGap:
     # How many of `extra_sources` were counted beside `source`.
     more: int = 0
 
+    @property
+    def where(self) -> str:
+        """The folders counted, as every line that gives the figure names them."""
+        return f"{self.source}" + (f" and {self.more} more folder(s)" if self.more else "")
+
 
 def cataloged_session_uuids(root: Path) -> set[str]:
     """Every session uuid the catalog holds a row for, read-only (ticket 44b).
@@ -282,15 +287,14 @@ def gap_line(gap: UncapturedGap) -> str:
     """
     if gap.archive_root is None:
         return "Uncaptured: (no archive configured; set archive_root to track this)"
-    where = f"{gap.source}" + (f" and {gap.more} more folder(s)" if gap.more else "")
     if gap.subagents is None:
         return (
-            f"Uncaptured: {gap.sessions} session(s) in {where}"
+            f"Uncaptured: {gap.sessions} session(s) in {gap.where}"
             " with no catalog row (sub-agents: ccw status)"
         )
     return (
         f"Uncaptured: {gap.sessions} session(s), {gap.subagents} sub-agent(s)"
-        f" in {where} with no archive folder"
+        f" in {gap.where} with no archive folder"
     )
 
 
@@ -638,7 +642,7 @@ def status_text(config: Config) -> str:
             else f"{coverage.subagents} sub-agent(s) with no archive folder"
         )
         lines.append(
-            f"Uncaptured: {gap_now.sessions} session(s) in {gap_now.source} with no"
+            f"Uncaptured: {gap_now.sessions} session(s) in {gap_now.where} with no"
             f" catalog row; {agents} (as of {coverage.at})"
         )
     else:
