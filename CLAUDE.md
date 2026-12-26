@@ -51,6 +51,8 @@ failing) is still a bug to report.
   pyright strict + ruff are merge gates from commit one. Strict mode is enforced via
   `typeCheckingMode = "strict"` in pyproject; the pyright CLI has no `--strict` flag,
   so where contract docs say "pyright --strict" read "pyright in strict mode".
+  **`ruff format` is not used here (#13310):** the code was never laid out by it, so it
+  rewrites whole files. Never run it on a file; `ruff check` is the only ruff gate.
 - Every file write is tmp-file + `os.replace` (DESIGN R2). No deletes outside the
   projections/shares rebuild module (R4). Sources and stored objects are read-only.
 - Session/transcript data is NEVER deleted or mutated by anything, ever.
