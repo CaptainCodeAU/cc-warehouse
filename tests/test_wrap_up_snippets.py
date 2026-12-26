@@ -1,4 +1,4 @@
-"""The /wrap-up command's Step 0 and Step 1 shell snippets, run for real.
+"""The first two parts of tools/wrap_up.sh, /wrap-up's script, run for real.
 
 Step 0 lists the last few sessions of this project and whether each closed with a
 wrap-up. Step 1 finds SESSION_START_REF, the commit HEAD was at when the session
@@ -8,8 +8,7 @@ an engage session (which sets only `CLAUDE_CODE_SESSION_ID`) its skip pattern be
 `**` and skipped every file; and Step 1 needed a "Recent commits" block engage
 sessions never get, so read literally it refused every run.
 
-Each test builds a throwaway HOME and git repo and runs the snippet exactly as the
-command file prints it.
+Each test builds a throwaway HOME and git repo and runs the script there.
 """
 
 from __future__ import annotations
@@ -17,22 +16,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-COMMAND = Path(__file__).resolve().parents[1] / ".claude" / "commands" / "wrap-up.md"
-SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
+SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "wrap_up.sh"
 SID = "11111111-2222-3333-4444-555555555555"
 A_TIME = 1_000_000_000  # 2001-09-09T01:46:40Z
 B_TIME = A_TIME + 200
-
-
-def _snippet(heading: str) -> str:
-    text = COMMAND.read_text(encoding="utf-8")
-    return text[text.index(heading) :].split("```bash", 1)[1].split("```", 1)[0]
 
 
 def _env(home: Path, ids: dict[str, str], when: int | None = None) -> dict[str, str]:
@@ -65,9 +57,9 @@ def _git(repo: Path, env: dict[str, str], *args: str) -> str:
     ).stdout.strip()
 
 
-def _run(shell: str, snippet: str, cwd: Path, env: dict[str, str]) -> str:
+def _run(part: str, cwd: Path, env: dict[str, str]) -> str:
     done = subprocess.run(
-        [shell, "-c", snippet],
+        ["bash", str(SCRIPT), part],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -116,42 +108,38 @@ def _start_ref(output: str) -> str:
     return found.group(1)
 
 
-@pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("name", ["CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"])
 def test_step_1_finds_head_as_it_was_when_the_session_began(
-    repo: tuple[Path, Path, str, str], shell: str, name: str
+    repo: tuple[Path, Path, str, str], name: str
 ) -> None:
     home, main, commit_a, _ = repo
     _transcript(home, A_TIME + 100)
-    output = _run(shell, _snippet("## Step 1"), main, _env(home, {name: SID}))
+    output = _run("start", main, _env(home, {name: SID}))
     assert _start_ref(output) == commit_a
 
 
-@pytest.mark.parametrize("shell", SHELLS)
 def test_step_1_from_a_worktree_made_later_uses_the_main_checkout(
-    repo: tuple[Path, Path, str, str], shell: str
+    repo: tuple[Path, Path, str, str]
 ) -> None:
     home, main, commit_a, _ = repo
     tree = main / ".worktree" / "w"
     _git(main, _env(home, {}, B_TIME + 100), "worktree", "add", "-q", "-b", "w", str(tree))
     _transcript(home, A_TIME + 100)
-    output = _run(shell, _snippet("## Step 1"), tree, _env(home, {"CLAUDE_CODE_SESSION_ID": SID}))
+    output = _run("start", tree, _env(home, {"CLAUDE_CODE_SESSION_ID": SID}))
     assert _start_ref(output) == commit_a
 
 
-@pytest.mark.parametrize("shell", SHELLS)
 def test_step_1_says_not_measured_when_it_cannot_know(
-    repo: tuple[Path, Path, str, str], shell: str
+    repo: tuple[Path, Path, str, str]
 ) -> None:
     home, main, _, _ = repo
-    snippet = _snippet("## Step 1")
     _transcript(home, A_TIME + 100)
-    assert _start_ref(_run(shell, snippet, main, _env(home, {}))) == "NOT MEASURED"
+    assert _start_ref(_run("start", main, _env(home, {}))) == "NOT MEASURED"
     other = {"CLAUDE_CODE_SESSION_ID": "99999999-0000-0000-0000-000000000000"}
-    assert _start_ref(_run(shell, snippet, main, _env(home, other))) == "NOT MEASURED"
+    assert _start_ref(_run("start", main, _env(home, other))) == "NOT MEASURED"
     _transcript(home, A_TIME - 86_400)  # began before the reflog does
     ours = {"CLAUDE_CODE_SESSION_ID": SID}
-    assert _start_ref(_run(shell, snippet, main, _env(home, ours))) == "NOT MEASURED"
+    assert _start_ref(_run("start", main, _env(home, ours))) == "NOT MEASURED"
 
 
 def _typed(command: str) -> str:
@@ -171,9 +159,8 @@ def _write_session(folder: Path, sid: str, lines: list[str], mtime: int) -> None
     os.utime(path, (mtime, mtime))
 
 
-@pytest.mark.parametrize("shell", SHELLS)
 def test_step_0_counts_both_wrap_ups_and_skips_this_session(
-    repo: tuple[Path, Path, str, str], shell: str
+    repo: tuple[Path, Path, str, str]
 ) -> None:
     home, main, _, _ = repo
     slug = re.sub(r"[^a-zA-Z0-9]", "-", str(main))
@@ -201,16 +188,56 @@ def test_step_0_counts_both_wrap_ups_and_skips_this_session(
     wrapped.mkdir(parents=True)
     (wrapped / typed_alone).write_text("")
 
-    rows = _run(shell, _snippet("## Step 0"), main, _env(home, {"CLAUDE_CODE_SESSION_ID": SID}))
+    rows = _run("last", main, _env(home, {"CLAUDE_CODE_SESSION_ID": SID}))
     lines = rows.strip().splitlines()
     assert [line[:8] for line in lines] == ["aaaaaaaa", "bbbbbbbb"]
     assert "wrap-up=0 session-end=1 entry=yes" in lines[0]
     assert "wrap-up=1 session-end=0 entry=no" in lines[1]
 
-    alone = _run(shell, _snippet("## Step 0"), main, _env(home, {}))
+    alone = _run("last", main, _env(home, {}))
     assert "no session id" in alone
     assert [line[:8] for line in alone.strip().splitlines()[1:]] == [
         "11111111",
         "aaaaaaaa",
         "bbbbbbbb",
     ]
+
+
+def test_gates_run_nothing_when_nothing_changed(repo: tuple[Path, Path, str, str]) -> None:
+    home, main, _, commit_b = repo
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "gates", commit_b],
+        cwd=main,
+        env=_env(home, {}),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.startswith("gates: NOT APPLICABLE")
+
+
+@pytest.mark.parametrize("part", ["gates", "scan"])
+def test_a_part_that_needs_the_start_says_so(
+    repo: tuple[Path, Path, str, str], part: str
+) -> None:
+    home, main, _, _ = repo
+    done = subprocess.run(
+        ["bash", str(SCRIPT), part],
+        cwd=main,
+        env=_env(home, {}),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 2 and "needs the ref" in done.stderr
+
+
+def test_the_command_file_stays_short_and_names_each_part() -> None:
+    """It is read whole at every close, and again on every call after that (#9217)."""
+    text = (SCRIPT.parents[1] / ".claude" / "commands" / "wrap-up.md").read_text(encoding="utf-8")
+    assert len(text.encode()) < 8_000
+    for part in ("facts", "gates REF", "scan REF"):
+        assert f"tools/wrap_up.sh {part}" in text

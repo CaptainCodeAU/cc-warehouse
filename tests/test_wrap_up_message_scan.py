@@ -1,6 +1,6 @@
 """The /wrap-up command's commit-message leak scan must prove itself before it counts.
 
-`.claude/commands/wrap-up.md` step 7 scans commit messages with gitleaks, because no
+`tools/wrap_up.sh scan` scans commit messages with gitleaks, because no
 `git diff` ever shows them. On 2026-10-02 a session planted a HAND-TYPED control token
 (the `ghp_aBcD...` shape), saw gitleaks pass it, and blamed the tool. gitleaks skips
 low-entropy matches in every mode, so the control was invalid, not the tool. These
@@ -19,15 +19,15 @@ from pathlib import Path
 
 import pytest
 
-COMMAND = Path(__file__).resolve().parents[1] / ".claude" / "commands" / "wrap-up.md"
+SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "wrap_up.sh"
 _HAND_TYPED = re.compile(r"ghp_[A-Za-z0-9]{36}")
 
 
 def _message_scan_snippet(text: str) -> list[str]:
-    """The bash block under step 7's 'Commit MESSAGES' item, one command per line."""
-    start = text.index("**Commit MESSAGES never appear")
-    block = text[start:].split("```bash", 1)[1].split("```", 1)[0]
-    return [line.strip() for line in block.strip().splitlines() if line.strip()]
+    """The commit-message part of the script's `scan`, one command per line."""
+    start = text.index("# Commit messages are in no diff")
+    block = text[start : text.index("if [ $bad = 0 ]", start)]
+    return [line.strip() for line in block.splitlines()[1:] if line.strip()]
 
 
 def _control_problems(lines: list[str]) -> list[str]:
@@ -57,7 +57,7 @@ def _scanner(lines: list[str]) -> str:
 
 
 def test_the_message_scan_control_token_is_random_and_runs_first() -> None:
-    lines = _message_scan_snippet(COMMAND.read_text(encoding="utf-8"))
+    lines = _message_scan_snippet(SCRIPT.read_text(encoding="utf-8"))
     assert _control_problems(lines) == []
 
 
@@ -76,7 +76,7 @@ def test_the_control_check_rejects_a_hand_typed_token() -> None:
 
 @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks not on PATH")
 def test_the_snippets_scanner_catches_a_random_token_and_passes_clean_text() -> None:
-    scanner = _scanner(_message_scan_snippet(COMMAND.read_text(encoding="utf-8")))
+    scanner = _scanner(_message_scan_snippet(SCRIPT.read_text(encoding="utf-8")))
     token = "ghp_" + "".join(
         secrets.choice(string.ascii_letters + string.digits) for _ in range(36)
     )

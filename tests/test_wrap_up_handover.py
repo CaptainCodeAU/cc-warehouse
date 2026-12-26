@@ -42,7 +42,7 @@ def _frontmatter(text: str) -> str:
 
 def _steps(text: str) -> list[str]:
     """Each '## Step' section's text, in order."""
-    return re.split(r"^## (?=Step )", text, flags=re.MULTILINE)[1:]
+    return re.split(r"^## (?=Steps? )", text, flags=re.MULTILINE)[1:]
 
 
 def _handover_problems(text: str) -> list[str]:
@@ -136,7 +136,7 @@ def _caller_problems(text: str) -> list[str]:
     """
     flat = " ".join(text.split())
     problems = [f"still says: {phrase}" for phrase in RETIRED_CALLER if phrase in flat]
-    step0 = next((step for step in _steps(text) if step.startswith("Step 0 ")), "")
+    step0 = next((step for step in _steps(text) if step.startswith(("Step 0 ", "Steps 0"))), "")
     if "session-end" not in step0:
         problems.append("Step 0 does not count /session-end")
     if "captains-log" not in step0:
@@ -168,7 +168,9 @@ def test_the_caller_check_rejects_the_pj_wrap_up_wording() -> None:
 
 
 def test_the_session_id_is_read_under_both_names() -> None:
-    assert _session_id_problems(COMMAND.read_text(encoding="utf-8")) == []
+    script = (ROOT / "tools" / "wrap_up.sh").read_text(encoding="utf-8")
+    assert SESSION_ID in script
+    assert _session_id_problems(script) == []
 
 
 def test_the_session_id_check_rejects_a_bare_name() -> None:
