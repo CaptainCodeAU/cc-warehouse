@@ -288,6 +288,8 @@ def test_status_reports_the_same_two_figures(ccw_env: dict[str, str], tmp_path: 
     archive_root = tmp_path / "archive"
     configure(ccw_env, archive_root)
     plant_notice(archived_session(ccw_env, archive_root), "zzz-probe")
+    # Status reads the sweep's record since #8545, as doctor does since 44b.
+    assert run_ccw(["sweep", "--quiet"], ccw_env).code == 0
     result = run_ccw(["status"], ccw_env)
     assert result.code == 0, result.err
     assert "Sidecars: 1 unarchived, 0 without transcript" in result.out

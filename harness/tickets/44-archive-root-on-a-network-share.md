@@ -398,3 +398,13 @@ real daily cost; result appended below when it lands.
 
 **Phase 7 stands as written:** `~/cc-warehouse-archive` stays on disk, frozen at its
 2026-09-28 21:49 state, until the operator removes it himself.
+
+## 2026-12-26: `ccw status` reads the sweep's record too (#8545)
+
+Slice 44b left `ccw status` walking the archive live, because a person runs it by
+hand and may wait. On the share that wait was over 10 minutes at 33k folders, so
+in practice nobody could use it. Superseded: when `logs/coverage.json` exists,
+status prints the sweep's three corpus-wide figures with their age, and the sweep
+also measures the sub-agents that have no archive folder
+(`subagents_uncaptured`). With no record yet, it still walks. What is given up: a
+fault planted after the last sweep shows only after the next one, as in doctor.

@@ -10,6 +10,7 @@ the store (R4).
 """
 
 import json
+import os
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -157,6 +158,26 @@ def cataloged_session_uuids(root: Path) -> set[str]:
     return {row[0] for row in rows}
 
 
+def _session_dirs(archive_root: Path) -> list[Path]:
+    """Every folder one level inside a project's label folder."""
+    found: list[Path] = []
+    for label_dir in archive_root.iterdir():
+        if not label_dir.is_dir() or label_dir.name in build.RESERVED_LABELS:
+            continue
+        with os.scandir(label_dir) as entries:
+            found.extend(Path(e.path) for e in entries if e.is_dir())
+    return found
+
+
+def _archived_agent_ids(session_dir: Path) -> set[str]:
+    """The sub-agent ids one archived session holds, from folder names alone."""
+    try:
+        with os.scandir(session_dir / "subagents") as entries:
+            return {e.name.partition("_")[2] for e in entries if e.is_dir()}
+    except (FileNotFoundError, NotADirectoryError):
+        return set()
+
+
 def uncaptured_gap(
     config: Config, source: Path | None = None, *, subagents: bool = True
 ) -> UncapturedGap:
@@ -195,18 +216,11 @@ def uncaptured_gap(
     archived = cataloged_session_uuids(config.root)
     subagent_ids: set[str] = set()
     if subagents and config.archive_root.is_dir():
-        for label_dir in config.archive_root.iterdir():
-            if not label_dir.is_dir() or label_dir.name in build.RESERVED_LABELS:
-                continue
-            for session_dir in label_dir.iterdir():
-                if not session_dir.is_dir():
-                    continue
-                nested = session_dir / "subagents"
-                if nested.is_dir():
-                    for agent_dir in nested.iterdir():
-                        if agent_dir.is_dir():
-                            _s, _p, agent_id = agent_dir.name.partition("_")
-                            subagent_ids.add(agent_id)
+        # One listing per session folder, in the bounded pool the other two
+        # corpus-wide figures use: one at a time over a share took minutes (#8545).
+        folders = _session_dirs(config.archive_root)
+        for read in parallel.map_reads(_archived_agent_ids, folders):
+            subagent_ids |= read.get()
     # The session / sub-agent split comes from sweep, which owns the source-tree
     # walk and is the one module the F4 fence exempts from filtering on the
     # `agent-` prefix. Re-deriving it here would both duplicate the walk (R9) and
@@ -428,6 +442,9 @@ class Coverage:
     at: str
     sidecars: SidecarGap
     prompts: PasteGap
+    # Sub-agents with no archive folder (#8545); None in a record written before
+    # the sweep measured it.
+    subagents: int | None = None
 
 
 def coverage_path(config: Config) -> Path:
@@ -447,6 +464,7 @@ def write_coverage(config: Config, source: Path | None = None) -> Path:
     """
     sidecar = sidecar_gap(config, source)
     paste = paste_gap(config)
+    subagents = uncaptured_gap(config, source).subagents
     body = {
         "schema": _COVERAGE_SCHEMA,
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -461,6 +479,7 @@ def write_coverage(config: Config, source: Path | None = None) -> Path:
             "sessions_total": paste.sessions_total,
             "sessions_with_pastes": paste.sessions_with_pastes,
         },
+        "subagents_uncaptured": subagents,
     }
     path = coverage_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -504,7 +523,10 @@ def read_coverage(config: Config) -> Coverage | None:
         )
     except (TypeError, ValueError):
         return None
-    return Coverage(at, sidecars_gap, prompts_gap)
+    subagents = typed.get("subagents_uncaptured")
+    return Coverage(
+        at, sidecars_gap, prompts_gap, subagents if isinstance(subagents, int) else None
+    )
 
 
 def _recent_errors(config: Config, limit: int) -> list[tuple[str, str | None, str]]:
@@ -573,17 +595,37 @@ def status_text(config: Config) -> str:
     # that was never captured, so a hook that never ran leaves no trace here. The
     # gap is the only figure that distinguishes "nothing to do" from "nothing is
     # working", which is exactly the confusion that let ten days pass unnoticed.
-    lines.append(gap_line(uncaptured_gap(config)))
+    #
+    # #8545: the three corpus-wide figures come from the last sweep's own record,
+    # each with its age, as `ccw doctor` has done since ticket 44b; walking a
+    # 39k-folder archive over a share here took over 10 minutes. Only a warehouse
+    # no sweep has measured yet is walked now.
+    coverage = read_coverage(config) if config.archive_root is not None else None
+    if coverage is not None:
+        gap_now = uncaptured_gap(config, subagents=False)
+        agents = (
+            "sub-agents not measured yet"
+            if coverage.subagents is None
+            else f"{coverage.subagents} sub-agent(s) with no archive folder"
+        )
+        lines.append(
+            f"Uncaptured: {gap_now.sessions} session(s) in {gap_now.source} with no"
+            f" catalog row; {agents} (as of {coverage.at})"
+        )
+    else:
+        lines.append(gap_line(uncaptured_gap(config)))
     # Ticket 38: the second thing the catalog cannot see. A session can be
     # captured, rendered and verified while a directory of its tool output sits
     # beside it in ~/.claude that nothing has ever copied.
-    gap = sidecar_gap(config)
+    gap = coverage.sidecars if coverage is not None else sidecar_gap(config)
+    age = f" (as of {coverage.at})" if coverage is not None else ""
     lines.append(
-        f"Sidecars: {gap.notices} unarchived, {gap.stranded} without transcript"
+        f"Sidecars: {gap.notices} unarchived, {gap.stranded} without transcript{age}"
     )
     # Ticket 39f: corpus-wide, at-rest coverage of prompts.jsonl and referenced
     # paste-cache files, complementary to the Sidecars line just above.
-    lines.append(paste_line(paste_gap(config)))
+    pastes = coverage.prompts if coverage is not None else paste_gap(config)
+    lines.append(f"{paste_line(pastes)}{age}")
     lines.append("Recent captures:")
     if recent:
         for listing in recent:

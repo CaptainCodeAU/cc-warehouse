@@ -414,9 +414,12 @@ def test_doctor_without_a_coverage_file_says_so_and_stays_ok(
     assert "sweep" in prompts.detail.lower()
 
 
-def test_status_still_computes_coverage_live(ccw_env: dict[str, str], tmp_path: Path) -> None:
-    """`ccw status` is run by hand and may pay the walk: a notice planted AFTER
-    the last sweep shows up there at once, while doctor shows the sweep's view."""
+def test_status_and_doctor_both_show_the_sweeps_view(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Until #8545 `ccw status` walked the archive live, over 10 minutes on a share.
+    Now a notice planted AFTER the last sweep shows in both only once a sweep has
+    measured again, and status says when that was."""
     archive_root = tmp_path / "archive"
     configure(ccw_env, archive_root)
     write_transcript(ccw_env, basic_session(session_id=UUID_A), session_id=UUID_A)
@@ -428,12 +431,16 @@ def test_status_still_computes_coverage_live(ccw_env: dict[str, str], tmp_path: 
         encoding="utf-8",
     )
 
-    live = run_ccw(["status"], ccw_env)
-    assert "Sidecars: 1 unarchived" in live.out
+    before = run_ccw(["status"], ccw_env)
+    line = next(x for x in before.out.splitlines() if x.startswith("Sidecars:"))
+    assert line.startswith("Sidecars: 0 unarchived") and "(as of " in line
     doc = run_ccw(["doctor"], ccw_env)
     assert "0 folder(s) with unarchived siblings" in next(
         x for x in doc.out.splitlines() if " sidecars " in x
     )
+
+    assert run_ccw(["sweep", "--quiet"], ccw_env).code == 0
+    assert "Sidecars: 1 unarchived" in run_ccw(["status"], ccw_env).out
 
 
 # ---------------------------------------------------------------------------
