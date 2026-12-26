@@ -1114,7 +1114,10 @@ def test_doctor_knows_every_batch_lock_the_code_takes() -> None:
     # search.py: `ccw search --update`'s `search` lock (#8549, 10 Dec 2026)
     # covers the search index in the warehouse folder only, never an archive
     # root, so doctor must not read it as a batch writer.
-    short = {"archive-owed", "search"}
+    # send.py and intake.py (#11540, 26 Dec 2026): `send` locks a machine's own note
+    # folder and `intake` the server's folder for one machine, never a warehouse or
+    # archive root.
+    short = {"archive-owed", "search", "send", "intake"}
     assert short <= batch, batch
     batch -= short
     assert batch == {"sweep", "build", "import", "migrate", "relocate", "archive"}, batch
