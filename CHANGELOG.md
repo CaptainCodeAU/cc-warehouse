@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A session whose folder has an unreadable `manifest.json` is held for `ccw repair` when its pages are drawn at its end, as `ccw build` does, instead of failing with an alert.
+
 `ccw sweep --ended` saves, with their pages, the sessions that ended without their hook, which is what closing a tab does. It is quick, so a timer can run it through the day instead of leaving them to the nightly sweep.
 
 An item that fails because the archive's drive answered with an I/O error, while the drive is still there, is tried once more at once.

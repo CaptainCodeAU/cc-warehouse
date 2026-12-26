@@ -23,6 +23,7 @@ from cc_warehouse import archive, doctor, notify, store
 from cc_warehouse.config import Config
 from conftest import (
     basic_session,
+    catalog_rows,
     claude_projects,
     entry,
     jsonl,
@@ -250,3 +251,22 @@ def test_a_second_restore_of_other_bytes_adds_a_copy_and_keeps_the_first(
     second = displaced_snapshot(config)
     assert len(second) == 2, second.keys()
     assert all(second[name] == first[name] for name in first), "the first copy changed"
+
+
+def test_a_sessions_own_page_step_holds_a_folder_with_an_unreadable_manifest(
+    ccw_env: dict[str, str], tmp_path: Path
+) -> None:
+    """#1650: the step a session's end starts used to fail, and alert, on such a folder."""
+    config, folder = rich_folder(ccw_env, tmp_path)
+    (folder / "manifest.json").write_bytes(b"{not json")
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    short = str(catalog_rows(ccw_env, "SELECT short FROM session")[0][0])  # type: ignore[index]
+    log = config.root / "logs" / "capture.jsonl"
+    seen = len(log.read_text(encoding="utf-8").splitlines())
+
+    result = run_ccw(["render", "--session", f"s:{short}"], ccw_env)
+
+    assert result.code == 0 and "held for repair" in result.err
+    new = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()[seen:]]
+    assert [record["status"] for record in new] == [archive.WRITER_HELD]
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before

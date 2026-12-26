@@ -1802,6 +1802,12 @@ def _render_session(session_key: str, rest: Sequence[str], *, open_flag: bool = 
             _mirror_to_archive(
                 config, head.label, build.session_stem(head.session_uuid, head.short), data
             )
+    except archive.ManifestUnreadable as exc:
+        # Held for `ccw repair`, as in build, sweep and `archive --to` (W-20260929-A82):
+        # in its ledger, no alert, and no `render-done`, since nothing was drawn (#1650).
+        archive.record_hold(config.root, exc.directory, str(exc))
+        print(f"held for repair: s:{short}: {exc}", file=sys.stderr)
+        return 0
     except Exception as exc:  # the detached child's only surviving signal (DESIGN 4)
         try:
             notify.report(config, notify.NotifyEvent("error", short, None, repr(exc), None))
