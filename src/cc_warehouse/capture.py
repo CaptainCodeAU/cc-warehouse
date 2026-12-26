@@ -195,8 +195,12 @@ def _resolve(
     parsed: parser.ParsedSession,
     now_iso: str,
 ) -> tuple[str, str | None, int]:
-    """SPEC section 3 ladder: payload cwd -> first jsonl cwd -> transcript parent dir ->
+    """SPEC section 3 ladder: first jsonl cwd -> payload cwd -> transcript parent dir ->
     _unresolved.
+
+    The transcript's own first folder comes first since 2026-12-26 (principal, #13452):
+    a session is filed where it BEGAN. The hook's payload names where it ENDED, so the
+    hook and the sweep, which has no payload, gave one session two project folders.
 
     Returns (resolution_source, session_cwd, project_id). The transcript parent dir name
     is already Claude Code's encoded form, so it is passed straight to
@@ -209,10 +213,10 @@ def _resolve(
     label `unresolved`) so the row is still stored and reported (SPEC section 3
     did-we-lose-anything)."""
     encoded_dir = transcript_path.parent.name
-    if payload_cwd is not None and payload_cwd.strip():
-        source, session_cwd = "payload_cwd", payload_cwd
-    elif parsed.cwd is not None and parsed.cwd.strip():
+    if parsed.cwd is not None and parsed.cwd.strip():
         source, session_cwd = "jsonl_cwd", parsed.cwd
+    elif payload_cwd is not None and payload_cwd.strip():
+        source, session_cwd = "payload_cwd", payload_cwd
     elif encoded_dir.strip():
         source, session_cwd = "transcript_dir", None
     else:

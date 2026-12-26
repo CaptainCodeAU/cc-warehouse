@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from cc_warehouse import archive, status
+from cc_warehouse import archive, filed, status
 from cc_warehouse.config import load_config
 
 UUID = "11111111-2222-3333-4444-555555555555"
@@ -46,6 +46,34 @@ def test_the_sweeps_record_counts_the_sub_agents_with_no_folder(
     assert body["subagents_uncaptured"] == 1  # bbb2; aaa1 has its folder
     read = status.read_coverage(config)
     assert read is not None and read.subagents == 1
+
+
+def test_a_sub_agent_filed_as_an_orphan_counts_as_filed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_root, _project = _setup(tmp_path, monkeypatch)
+    orphan = archive_root / "_orphaned-subagents" / "demo" / "20260101-000000+0000_bbb2"
+    orphan.mkdir(parents=True)
+    assert status.uncaptured_gap(load_config()).subagents == 0  # #8576
+
+
+def test_the_sweeps_note_answers_without_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_root, _project = _setup(tmp_path, monkeypatch)
+    config = load_config()
+    note = filed.FiledSubagents(config.root, archive_root)
+    for agent in ("aaa1", "bbb2"):
+        copy = archive_root / "demo" / "s" / "subagents" / f"x_{agent}" / f"{agent}.jsonl"
+        note.add(f"{agent:0<64}", copy, 1)
+    config.root.mkdir(parents=True, exist_ok=True)
+    note.save()
+
+    def no_look(*_a: object) -> object:
+        raise AssertionError("looked in the archive for a sub-agent the note names")
+
+    monkeypatch.setattr(status, "_folders_by_session", no_look)
+    assert status.uncaptured_gap(config).subagents == 0
 
 
 def test_status_with_a_record_never_lists_the_archive(

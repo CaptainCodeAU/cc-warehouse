@@ -3104,3 +3104,19 @@ already did whenever a trimmed session grew past the old size.
 is smaller than an older one. None is a turn: each small copy has no dates of its own, the
 shape of a workflow journal (#13052), and the one matched by size to its file is one.
 Tests: `tests/test_trimmed_then_grown.py`.
+
+### 2026-12-26 - a session is filed where it began
+
+Record: cc-warehouse #13452. The principal, asked which project folder a session goes in when
+it moved while it ran: "Q2: A", where it began. SPEC section 3's order is amended to match.
+
+**The fault.** The hook's payload names the folder a session ended in, the sweep has only the
+transcript and used the first folder in it. A session that moved could be filed under both. On
+the live archive 50 of 39,278 sessions sat under two or more labels; 39 of the extra copies were
+workflow journals (#13052), and 30 were older copies held whole by the larger one.
+
+**The rule.** `capture._resolve` asks the transcript's first `cwd` first, and the payload only
+when the transcript names none. Folders already in the archive stay where they are.
+
+**Why now.** The one-server move (#11540) files from transcripts alone, so the end folder is
+something the server can never know. Tests: `tests/test_capture.py`.

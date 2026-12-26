@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from cc_warehouse import build, catalog, parallel, sidecars, store, sweep
+from cc_warehouse import build, catalog, filed, parallel, sidecars, store, sweep
 from cc_warehouse.config import Config
 from cc_warehouse.reports import BatchReport, ItemOutcome
 
@@ -158,24 +158,49 @@ def cataloged_session_uuids(root: Path) -> set[str]:
     return {row[0] for row in rows}
 
 
-def _session_dirs(archive_root: Path) -> list[Path]:
-    """Every folder one level inside a project's label folder."""
+def _folders_by_session(archive_root: Path, wanted: set[str]) -> list[Path]:
+    """The archive folders of these sessions, from one listing of each label folder."""
     found: list[Path] = []
     for label_dir in archive_root.iterdir():
         if not label_dir.is_dir() or label_dir.name in build.RESERVED_LABELS:
             continue
         with os.scandir(label_dir) as entries:
-            found.extend(Path(e.path) for e in entries if e.is_dir())
+            found.extend(Path(e.path) for e in entries if e.name.rpartition("_")[2] in wanted)
     return found
 
 
-def _archived_agent_ids(session_dir: Path) -> set[str]:
-    """The sub-agent ids one archived session holds, from folder names alone."""
+def _agent_ids_in(folder: Path) -> set[str]:
+    """The sub-agent ids filed in one folder, from their folder names alone."""
     try:
-        with os.scandir(session_dir / "subagents") as entries:
+        with os.scandir(folder) as entries:
             return {e.name.partition("_")[2] for e in entries if e.is_dir()}
     except (FileNotFoundError, NotADirectoryError):
         return set()
+
+
+def _unfiled_subagents(config: Config, archive_root: Path, paths: Sequence[Path]) -> int:
+    """How many of these sub-agent transcripts have no folder in the archive.
+
+    The sweep's own note answers for most, from the local disk; only the sessions of
+    the rest are looked up on the archive. Listing the sub-agents of every session
+    there took over 4 minutes on a network share (#8545). A sub-agent whose parent
+    was never archived is filed under `_orphaned-subagents/`, and counts as filed
+    (#8576).
+    """
+    agent_of = {path: path.name[: -len(_JSONL_SUFFIX)].split("-", 1)[1] for path in paths}
+    known = filed.FiledSubagents(config.root, archive_root).agent_ids()
+    rest = {path: agent for path, agent in agent_of.items() if agent not in known}
+    if not rest or not archive_root.is_dir():
+        return len(rest)
+    parents = {part for path in rest for part in path.parts if _UUID_RE.match(part)}
+    folders = [one / "subagents" for one in _folders_by_session(archive_root, parents)]
+    orphans = archive_root / "_orphaned-subagents"
+    if orphans.is_dir():
+        folders.extend(one for one in orphans.iterdir() if one.is_dir())
+    there: set[str] = set()
+    for read in parallel.map_reads(_agent_ids_in, folders):
+        there |= read.get()
+    return sum(1 for agent in rest.values() if agent not in there)
 
 
 def uncaptured_gap(
@@ -214,13 +239,6 @@ def uncaptured_gap(
     if config.archive_root is None:
         return UncapturedGap(0, 0 if subagents else None, walk_root, None)
     archived = cataloged_session_uuids(config.root)
-    subagent_ids: set[str] = set()
-    if subagents and config.archive_root.is_dir():
-        # One listing per session folder, in the bounded pool the other two
-        # corpus-wide figures use: one at a time over a share took minutes (#8545).
-        folders = _session_dirs(config.archive_root)
-        for read in parallel.map_reads(_archived_agent_ids, folders):
-            subagent_ids |= read.get()
     # The session / sub-agent split comes from sweep, which owns the source-tree
     # walk and is the one module the F4 fence exempts from filtering on the
     # `agent-` prefix. Re-deriving it here would both duplicate the walk (R9) and
@@ -234,13 +252,7 @@ def uncaptured_gap(
         and path.name[: -len(_JSONL_SUFFIX)] not in archived
     )
     outstanding = (
-        sum(
-            1
-            for path in subagent_paths
-            if path.name[: -len(_JSONL_SUFFIX)].split("-", 1)[1] not in subagent_ids
-        )
-        if subagents
-        else None
+        _unfiled_subagents(config, config.archive_root, subagent_paths) if subagents else None
     )
     return UncapturedGap(sessions, outstanding, walk_root, config.archive_root)
 

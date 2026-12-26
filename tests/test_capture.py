@@ -66,7 +66,7 @@ def test_hook_stores_object_row_and_event(ccw_env: dict[str, str]) -> None:
         ),
     )
     assert rows == [
-        (digest, DEFAULT_UUID, DEFAULT_CWD, "payload_cwd", "Please fix the flux capacitor")
+        (digest, DEFAULT_UUID, DEFAULT_CWD, "jsonl_cwd", "Please fix the flux capacitor")
     ]
     events = cast(
         list[tuple[object, ...]],
@@ -227,8 +227,34 @@ def test_concurrent_hook_invocations_one_row_no_torn_files(
     assert actions.count("stored") == 1
 
 
-def test_resolution_falls_back_to_jsonl_cwd(ccw_env: dict[str, str]) -> None:
-    """SPEC section 3 KEEP: payload cwd -> first jsonl cwd -> transcript parent
+def test_a_session_that_moved_is_filed_where_it_began_by_hook_and_sweep(
+    ccw_env: dict[str, str],
+) -> None:
+    """Principal, 2026-12-26 (#13452): the hook's payload names the last folder, and the
+    sweep never sees it, so one session was filed under two projects."""
+    transcript = write_transcript(ccw_env, basic_session())
+    ended = f"{DEFAULT_CWD}/docs"
+    assert run_ccw(["hook"], ccw_env, stdin=hook_payload(transcript, cwd=ended)).code == 0
+    transcript.write_bytes(transcript.read_bytes() + b'{"type":"summary","summary":"x"}\n')
+    assert run_ccw(["sweep", "--quiet"], ccw_env).code == 0
+    rows = catalog_rows(ccw_env, "SELECT cwd, resolution_source FROM session")
+    assert rows == [(DEFAULT_CWD, "jsonl_cwd")] * 2
+    projects = catalog_rows(ccw_env, "SELECT DISTINCT project_id FROM session")
+    assert len(projects) == 1
+
+
+def test_the_payload_folder_is_used_when_the_transcript_names_none(
+    ccw_env: dict[str, str],
+) -> None:
+    transcript = write_transcript(ccw_env, basic_session().replace(b'"cwd"', b'"was"'))
+    result = run_ccw(["hook"], ccw_env, stdin=hook_payload(transcript, cwd="/tmp/elsewhere"))
+    assert result.code == 0
+    rows = catalog_rows(ccw_env, "SELECT cwd, resolution_source FROM session")
+    assert rows == [("/tmp/elsewhere", "payload_cwd")]
+
+
+def test_resolution_reads_the_jsonl_cwd_without_a_payload(ccw_env: dict[str, str]) -> None:
+    """SPEC section 3 as amended: first jsonl cwd -> payload cwd -> transcript parent
     dir, each with a reported source label."""
     transcript = write_transcript(ccw_env, basic_session())
     result = run_ccw(["hook"], ccw_env, stdin=hook_payload(transcript, cwd=None))

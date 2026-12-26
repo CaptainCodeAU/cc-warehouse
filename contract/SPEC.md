@@ -130,7 +130,9 @@ different mechanics (difference stated inline) | `DROP` not carried (reason inli
 - Resolution order (core/resolve.py:40-61): payload cwd -> first jsonl `cwd` ->
   transcript parent dir name -> `_unresolved`, each with a source label that is
   reported in notifications. **KEEP order, labels, and reporting** (they feed the
-  registry attribution instead of a folder name).
+  registry attribution instead of a folder name). **AMENDED 2026-12-26 (principal,
+  DESIGN section 15): first jsonl `cwd` -> payload cwd -> the rest as before**, so a
+  session is filed where it began, by the hook and the sweep alike.
 
 ## 4. Idempotency / skip
 

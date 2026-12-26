@@ -102,6 +102,11 @@ class FiledSubagents:
             return None
         return copy.parent
 
+    def agent_ids(self) -> set[str]:
+        """Every sub-agent this note says is filed. A note, never evidence (R5): good
+        for a count a person reads, never for skipping a write."""
+        return {Path(row[0]).stem for row in self._rows.values()}
+
     def add(self, key: str, copy: Path, size: int) -> None:
         where = copy.relative_to(self._archive_root).as_posix()
         # One line per copy: when a longer version replaces it, the version it
