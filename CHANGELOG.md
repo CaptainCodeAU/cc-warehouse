@@ -24,6 +24,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 `heartbeat.json` and `_heartbeat.json` also say when the sweep began (`started_at`), beside when it ended (`at`).
 
+New, and not switched on: the code that sends a machine's Claude files to one server and takes them in there (`send.py`, `intake.py`). It lists what is new, copies it in batches, checks every file by its hash and answers with a receipt. No command uses it yet, and it works between two local folders only: no network.
+
 A session that moved to another project keeps a folder under each. A build now also refreshes the older folder when its side files changed, so `ccw archive --verify` no longer calls it damaged, and a sweep files a new sub-agent in the session's current folder.
 
 A sweep also copies new and changed side files of a session whose transcript was packed to `.jsonl.zst`.

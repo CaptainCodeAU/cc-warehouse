@@ -3068,3 +3068,18 @@ read only when they changed, when the session's folder is gone, or once in 7 day
 **Why.** 9 changed side files, whose second copies the 2026-12-25 ruling keeps, were in sessions
 packed that morning, so the sweep passed them by. Of 27,680 such files checked that day, none
 was missing and 1 differed in size. Tests: `tests/test_packed_side_files.py`.
+
+### 2026-12-26 - the daily send leaves out a file by its size and date
+
+Record: cc-warehouse #11540, stage 2. Decided with the redesign the principal said yes to on
+2026-12-26: sending compares size and date from day to day, with a full list each week.
+
+**The exception to F1.** `send._unchanged` compares a source file's size and date with those of
+the copy a receipt confirmed, or a batch still waits on, and a daily send then does not read it.
+It is the third function in the fence's `SIZE_EQUALITY_SANCTIONED`. Hashing instead would read
+37 GB on every send.
+
+**What it may never decide.** A full send reads and hashes every file and does not ask it, so
+bytes changed behind the same size and date are found there. The server (`intake.py`) never
+asks it: a file is held only when its bytes were read and hashed there. Tests:
+`tests/test_send_batch.py`, `tests/test_intake_batch.py`.

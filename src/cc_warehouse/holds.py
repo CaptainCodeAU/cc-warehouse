@@ -49,7 +49,7 @@ class Answer:
     why: str = ""
 
 
-def _is_owner_line(raw: bytes) -> bool:
+def is_owner_line(raw: bytes) -> bool:
     if b"session-owner" not in raw:
         return False
     try:
@@ -78,7 +78,7 @@ def lacks_only_owner_lines(source: bytes, archived: bytes) -> bool:
     for line in archived.split(b"\n"):
         if at < len(wanted) and line == wanted[at]:
             at += 1
-        elif not _is_owner_line(line):
+        elif not is_owner_line(line):
             return False
     return at == len(wanted)
 

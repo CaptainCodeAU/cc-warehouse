@@ -43,6 +43,10 @@ SIZE_EQUALITY_SANCTIONED: dict[str, set[str]] = {
     # last read it", never "are these the same bytes" (DESIGN 15, 2026-12-10,
     # item 4). Hashing instead would read the whole archive over SMB per update.
     "search.py": {"_read_folder"},
+    # The daily send (#11540): "is this still the file that was sent", asked only on
+    # the machine, to leave out reading 37 GB each time (DESIGN 15, 2026-12-26). A
+    # full send reads and hashes every file, and the server never asks it.
+    "send.py": {"_unchanged"},
 }
 
 # Modules sanctioned to open file handles for writing: store.py owns the write
