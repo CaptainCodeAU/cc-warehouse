@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+Reading a session takes far less processor time: characters that cannot be written to a file are now looked for in one pass. The result is the same.
+
 New commands for the server, used by nothing yet: `ccw intake` takes in what `ccw send` left and writes the receipt, and `ccw compare` compares two archives and counts the clean nights.
 
 `ccw doctor` says how many items the last sweep, repair or archive run failed on, instead of only "finished", and a killed run is no longer hidden by a refused run after it. Neither changes its exit code.

@@ -133,6 +133,7 @@ def _is_substantive_reply(entry: dict[str, object]) -> bool:
 # the manifest's `loss` block, because a projection that quietly substituted
 # characters is exactly F6. The stored payload keeps the original bytes.
 _REPLACEMENT = "\ufffd"
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _scrub_surrogates(value: object) -> tuple[object, int]:
@@ -143,17 +144,10 @@ def _scrub_surrogates(value: object) -> tuple[object, int]:
     a proper surrogate PAIR and decodes to one legal character, is never touched.
     """
     if isinstance(value, str):
-        if not any("\ud800" <= char <= "\udfff" for char in value):
+        # Not character by character in Python: that was most of every parse (#12821).
+        if value.isascii():
             return value, 0
-        out: list[str] = []
-        count = 0
-        for char in value:
-            if "\ud800" <= char <= "\udfff":
-                out.append(_REPLACEMENT)
-                count += 1
-            else:
-                out.append(char)
-        return "".join(out), count
+        return _LONE_SURROGATE.subn(_REPLACEMENT, value)
     if isinstance(value, dict):
         scrubbed: dict[str, object] = {}
         total = 0
