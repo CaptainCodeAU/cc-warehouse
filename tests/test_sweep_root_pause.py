@@ -223,6 +223,26 @@ def test_root_never_returns_stops_with_one_line(
     assert cataloged(ccw_env) == {UUID_A}
 
 
+def test_what_a_stopped_sweep_stored_gets_its_pages_the_next_night(
+    ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next sweep stores nothing, and still builds (#1696)."""
+    share = Share(configure(ccw_env, tmp_path))
+    seed(ccw_env, UUID_A)
+    assert run_cli(["sweep"]).code == 0
+    seed(ccw_env, UUID_B)
+    install(monkeypatch, FakeTime())
+    capture_then(monkeypatch, UUID_B, share.drop)
+    assert run_cli(["sweep"]).code != 0
+    share.restore()
+    assert not list(share.root.glob(f"*/*{UUID_B}/manifest.json"))
+
+    result = run_cli(["sweep"])
+    assert result.code == 0, result.err
+    assert "0 stored" in result.out
+    assert list(share.root.glob(f"*/*{UUID_B}/manifest.json"))
+
+
 def test_root_returns_as_a_bare_mount_point_and_nothing_is_written_into_it(
     ccw_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
