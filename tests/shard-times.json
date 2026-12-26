@@ -40,6 +40,8 @@
   "test_cli.py": 2.3,
   "test_cli_flags_regressions.py": 0.6,
   "test_companions_detach.py": 0.4,
+  "test_compare_kinds.py": 5.0,
+  "test_compare_night.py": 3.5,
   "test_doctor.py": 10.5,
   "test_doctor_catalog_index.py": 4.0,
   "test_doctor_dead_hook.py": 0.1,

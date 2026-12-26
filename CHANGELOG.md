@@ -32,6 +32,8 @@ A session whose account-owner lines were removed and that then gained a short tu
 
 New, and not switched on: the code that sends a machine's Claude files to one server and takes them in there (`send.py`, `intake.py`). It lists what is new, copies it in batches, checks every file by its hash and answers with a receipt. No command uses it yet, and it works between two local folders only: no network.
 
+New, and not switched on: the code that compares two archives each night (`compare.py`). Each difference is put under a known harmless kind with its own count, or named as unexplained, and it counts the clean nights in a row. No command uses it yet.
+
 A session that moved to another project keeps a folder under each. A build now also refreshes the older folder when its side files changed, so `ccw archive --verify` no longer calls it damaged, and a sweep files a new sub-agent in the session's current folder.
 
 A sweep also copies new and changed side files of a session whose transcript was packed to `.jsonl.zst`.

@@ -3120,3 +3120,29 @@ when the transcript names none. Folders already in the archive stay where they a
 
 **Why now.** The one-server move (#11540) files from transcripts alone, so the end folder is
 something the server can never know. Tests: `tests/test_capture.py`.
+
+### 2026-12-26 - the nightly compare of two archives
+
+Record: cc-warehouse #11540, stage 2. `src/cc_warehouse/compare.py`; nothing calls it yet.
+
+**The rule.** Two archives of the same machine are compared file by file, by hash. A
+difference passes only when one of 9 kinds explains it from evidence; everything else is
+unexplained, and a night with one unexplained file is not clean. What only the server holds is
+harmless only when a list the machine sent, confirmed by a receipt, names those bytes for that
+session: a planted session is never "the server has more".
+
+**Unexplained by default.** Four groups that ordinary work is expected to make have a word of
+their own and still count as unexplained: side files caught at two moments, files rewritten
+between the sweeps, files the Mac filed after the send, and memory in another folder of its
+project. The first nights show how many there are, and only then is a kind added.
+
+**What it remembers.** One small file of its own: the nights, which copies were behind (such a
+copy must have moved by the next night), and which old files the server held, so one that goes
+missing is "lost" and never "not sent". A night that did not run breaks the row. When that file
+cannot be read the night is not clean, because a loss could not be told.
+
+**Pages** are judged by what they were drawn from and with (the manifest), never read.
+
+**Bounds.** Files are hashed a block at a time and copies are compared a line at a time from
+disk. It writes to neither archive. Tests: `tests/test_compare_kinds.py`,
+`tests/test_compare_night.py`.

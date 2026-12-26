@@ -381,7 +381,7 @@ def _pastes_named(home: Home, not_sent: list[NotSent]) -> frozenset[str]:
     return frozenset(f"{PASTE_DIR}/{one}.txt" for hashes in named.values() for one in hashes)
 
 
-class _Copies:
+class Copies:
     """Which file-history copies of a home may be sent (the security round of
     2026-12-26). A copy's own name says nothing, so it goes only when its session's
     plain transcript names it, and the file it is a copy of is not a login file.
@@ -395,7 +395,7 @@ class _Copies:
         self.left: Counter[str] = Counter()
         self._real: dict[str, dict[str, set[str]]] = {}
         self._plain: dict[str, list[Path]] = {}
-        self._packed: set[str] = set()
+        self.packed: set[str] = set()
         for folder in self._entries(home.path / PROJECTS_DIR):
             if not folder.is_dir(follow_symlinks=False):
                 continue
@@ -406,7 +406,7 @@ class _Copies:
                 if dot and end == "jsonl":
                     self._plain.setdefault(session, []).append(Path(entry.path))
                 elif dot and end == "jsonl.zst":
-                    self._packed.add(session)
+                    self.packed.add(session)
 
     @staticmethod
     def _entries(folder: Path) -> list[os.DirEntry[str]]:
@@ -417,19 +417,19 @@ class _Copies:
             return []  # the walk over the same folder names it
 
     def allows(self, rel: str) -> bool:
-        why = self._why(rel)
+        why = self.why(rel)
         if why:
             self.left[why] += 1
         return why is None
 
-    def _why(self, rel: str) -> str | None:
+    def why(self, rel: str) -> str | None:
         _, session, *name = rel.split("/")
         plain = self._plain.get(session)
         if plain is None:
-            return PACKED if session in self._packed else UNNAMED
+            return PACKED if session in self.packed else UNNAMED
         if session not in self._real:
             try:
-                self._real[session] = _real_names(plain)
+                self._real[session] = real_names(plain)
             except OSError:
                 return UNREADABLE
         real = self._real[session].get("/".join(name))
@@ -442,7 +442,7 @@ class _Copies:
         return [NotSent(where, why, count) for why, count in sorted(self.left.items())]
 
 
-def _real_names(transcripts: Iterable[Path]) -> dict[str, set[str]]:
+def real_names(transcripts: Iterable[Path]) -> dict[str, set[str]]:
     """Each kept copy's name, and the names of the files it is a copy of. Two line
     shapes name copies, and either alone misses many."""
     found: dict[str, set[str]] = {}
@@ -520,7 +520,7 @@ def _list_home(home: Home, note: _Note, full: bool, not_sent: list[NotSent]) -> 
     if not home.path.is_dir():
         not_sent.append(NotSent(home.name, UNREADABLE))
         return
-    copies = _Copies(home)
+    copies = Copies(home)
     for rel in _candidates(home, not_sent):
         name = f"{home.name}/{rel}"
         path = home.path / rel
