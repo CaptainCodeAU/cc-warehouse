@@ -95,6 +95,9 @@ def test_repair_leaves_a_same_size_change_untouched(
     ccw_env: dict[str, str], tmp_path: Path, kind: str
 ) -> None:
     config, folder = rich_folder(ccw_env, tmp_path)
+    # An install that keeps the vault (the shipped default), where a tampered folder
+    # could be hidden by a re-render from the good copy (#1676).
+    assert any(p.is_file() for p in (config.root / "objects").rglob("*"))
     if kind != "payload":
         change_source(ccw_env, kind)
     flip_one_byte(targets(folder)[kind])
