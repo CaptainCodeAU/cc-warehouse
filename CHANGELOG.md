@@ -22,6 +22,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.16 - 2026-12-28
+
+The page drawing version is unchanged, so upgrading forces no re-render of the archive.
+
 `ccw reindex` keeps each project's id from the catalog it replaces, since a project's own settings are keyed on it, and says how many projects got a new one.
 
 A save that finds the catalog busy at its first steps tries 3 times, as its last steps already did, instead of leaving the session for the next sweep.
@@ -62,9 +66,9 @@ A session whose account-owner lines were removed and that then gained a short tu
 
 `heartbeat.json` and `_heartbeat.json` also say when the sweep began (`started_at`), beside when it ended (`at`).
 
-New, and off until `[send]` in the config names a server: `ccw send`. It lists what is new in this machine's Claude folders, copies it in batches with rsync over ssh, and answers yes, no or cannot tell from the server's own receipt. `--all` lists every file, `--dry-run` only counts. A session's end starts a send by itself once one `ccw send --all` has had a yes; the capture hook is unchanged. One alert comes when the server has confirmed nothing for 36 hours, and `ccw doctor` gets one line that never blocks. The part that takes the files in on the server (`intake.py`) has no command yet.
+New, and off until `[send]` in the config names a server: `ccw send`. It lists what is new in this machine's Claude folders, copies it in batches with rsync over ssh, and answers yes, no or cannot tell from the server's own receipt. `--all` lists every file, `--dry-run` only counts. A session's end starts a send by itself once one `ccw send --all` has had a yes; the capture hook is unchanged. One alert comes when the server has confirmed nothing for 36 hours, and `ccw doctor` gets one line that never blocks.
 
-New, and not switched on: the code that compares two archives each night (`compare.py`). Each difference is put under a known harmless kind with its own count, or named as unexplained, and it counts the clean nights in a row. No command uses it yet.
+The nightly compare of two archives (`ccw compare`, not switched on yet) sorts what it finds. Each difference is put under a known harmless kind with its own count, or named as unexplained, and the clean nights in a row are counted.
 
 A session that moved to another project keeps a folder under each. A build now also refreshes the older folder when its side files changed, so `ccw archive --verify` no longer calls it damaged, and a sweep files a new sub-agent in the session's current folder.
 
