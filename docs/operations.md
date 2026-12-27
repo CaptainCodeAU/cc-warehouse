@@ -8,7 +8,7 @@ below was verified directly (read the plist, read the script, ran `launchctl lis
 
 ## Scheduled jobs (launchd)
 
-Four jobs, all under `~/Library/LaunchAgents/`, all currently loaded
+Six jobs, all under `~/Library/LaunchAgents/`, all currently loaded
 (`launchctl list | grep captaincode`). A fifth entry there,
 `com.captaincodeau.hermes-o-backup-pull`, is unrelated to this project.
 
@@ -28,6 +28,7 @@ names each job's log as its `stdout path`.
 | Job | Schedule | Command | Log |
 |---|---|---|---|
 | `com.captaincodeau.ccw-sweep` | daily 02:00 (was 12:30 until 2026-09-30); no scheduled wake, so on a sleeping Mac it runs at the first wake after 02:00 | `ccw sweep --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-sweep.log` |
+| `com.captaincodeau.ccw-ended` | hourly, minute 25 (since 2026-12-28, #12822) | `ccw sweep --ended --quiet`: saves, with pages, each session idle for 30 minutes that ended without its hook, which is what closing a tab does | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-ended.log` |
 | `com.captaincodeau.ccw-repair` | daily 15:30 (was 12:45 until 2026-09-29, ticket 44) | `ccw repair --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-repair.log` |
 | `com.captaincodeau.ccw-archive` | weekly, Sunday 05:00 (was 03:00 until 2026-09-30, moved clear of the 02:00 sweep) | `ccw archive --to /Volumes/mac/cc-warehouse-archive --marked` (`--marked` since 2026-12-25, #11481), then, only if that exits 0, `ccw archive --to /Volumes/mac/cc-warehouse-archive --verify` and one dated `weekly live verify ... exit N` line; the job's exit code is the verify's (since 2026-11-28, Gavin's Network_Plan Q23: A, "weekly archive check"; built under #8532, closed 2026-11-28) (was `~/cc-warehouse-archive` until 2026-09-29, ticket 44) | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-archive.log` |
 | `com.captaincodeau.ccw-catalog-copy` | daily 01:30 (since 2026-11-28, Gavin's cc-warehouse Q3: A) | `sqlite3 .backup` of `~/cc-warehouse-data/catalog.sqlite` into `~/Library/Caches/cc-warehouse/catalog-copy.sqlite` (overwritten each night), `PRAGMA integrity_check`, copy to `<archive>/_catalog-backup.sqlite.tmp`, sha256 compared, then renamed to `_catalog-backup.sqlite`, all three in ccw's own Python (since 2026-11-29: under launchd macOS refuses `/bin/cp` and `touch` on the share, which failed the first scheduled run); refuses without `_archive-root.json`. Any failure logs one line and adds a bug record in cc-warehouse, so the next session sees it. Keeps the path aliases that `ccw reindex` cannot rebuild inside the share's host backup (#8531). 24 s on 2026-11-28 | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-catalog-copy.log` |

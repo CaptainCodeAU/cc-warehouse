@@ -401,7 +401,7 @@ Scheduled jobs only add a safety net (catching a session the live hook somehow m
 and, if `archive_root` is set, keep that second copy current without manual runs.
 
 This project has only written and tested the **macOS (`launchd`)** version of this
-automation - see `docs/operations.md` for the exact four jobs, schedules, and commands.
+automation - see `docs/operations.md` for the exact jobs, schedules, and commands.
 There is currently **no tested Linux/systemd or cron equivalent in this project.** If
 you're setting this up on Linux or WSL and the operator wants the same safety net, ASK
 FIRST whether they want you to improvise a `systemd --user` timer or cron entry
