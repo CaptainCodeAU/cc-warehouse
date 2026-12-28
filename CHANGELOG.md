@@ -22,6 +22,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.17 - 2026-12-28
+
+`ccw intake` compares two copies of a session a line at a time instead of holding both whole. With the largest session measured (592 MB) that took 3.0 GB of memory, the server's whole limit for it. It also sets aside whole a batch that holds, or lists, more than 50,000 files or 5 GB, and refuses a file over 5 GB. `ccw compare` gives up on a packed session that unpacks to more than 1 GB, names it, and goes on.
+
 ### 0.1.16 - 2026-12-28
 
 The page drawing version is unchanged, so upgrading forces no re-render of the archive.

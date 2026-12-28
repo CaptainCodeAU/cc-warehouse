@@ -3208,10 +3208,24 @@ def _run_intake(args: Sequence[str]) -> int:
     return 0 if all(one.ok for one in receipts) else 1
 
 
+# Whatever the file says of its own size: the largest session known is 0.6 GB (#11540).
+_UNPACKED_MOST = 10**9
+
+
 def _unzstd(path: Path) -> bytes:
-    """A `.zst` file's bytes, from the zstd program. Python 3.13 has no reader for it."""
-    done = subprocess.run(["zstd", "-dcq", "--", str(path)], capture_output=True, check=True)
-    return done.stdout
+    """A `.zst` file's bytes, from the zstd program. Python 3.13 has no reader for it.
+    One that unpacks to more than any session is given up on, not read to its end.
+    Anything else that opens a packed file the machine sent goes through here."""
+    call = ["zstd", "-dcq", "--", str(path)]
+    with subprocess.Popen(call, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as unpacking:
+        assert unpacking.stdout is not None
+        data = unpacking.stdout.read(_UNPACKED_MOST + 1)
+        if len(data) > _UNPACKED_MOST:
+            unpacking.kill()
+            raise ValueError(f"unpacks to more than {_UNPACKED_MOST:,} bytes")
+    if unpacking.returncode:
+        raise subprocess.CalledProcessError(unpacking.returncode, call)
+    return data
 
 
 def _run_compare(args: Sequence[str]) -> int:

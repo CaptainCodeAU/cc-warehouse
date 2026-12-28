@@ -311,6 +311,7 @@ WALKERS: dict[tuple[str, str], str] = {
     ("sweep.py", "_orphan_object_paths"): "the vault's objects/, not the source tree",
     ("sweep.py", "_side_files_key"): "one packed session's own <uuid>/ dir and stores, hashed",
     ("intake.py", "unlisted"): "one batch's files/, to name what its list left out",
+    ("intake.py", "_too_much"): "one batch, counted whole: a limit must see every file",
     ("store.py", "verify_walk"): "the vault's objects/, not the source tree",
     ("capture.py", "_archive_subagents_of"): "one session's own subagents/ dir",
     ("archive.py", "_mirror_tree"): "one session's own companion dir, copied",

@@ -3,7 +3,12 @@ of one session say apart from them. One place, because the archive's own writers
 holds` and the server's intake must all give the same answer."""
 
 import json
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
+
+from cc_warehouse import store
 
 # claude-switcher's own definition of the line it removes (its OwnerLines.swift).
 # A line of any other shape is conversation until someone says otherwise.
@@ -30,42 +35,75 @@ def is_owner_line(raw: bytes) -> bool:
     )
 
 
-def lacks_only_owner_lines(source: bytes, archived: bytes) -> bool:
+@dataclass(frozen=True)
+class LineFile:
+    """The first `size` bytes of a file, read a line at a time: two copies of the
+    largest transcript, whole, are more than the server's intake may hold (#11540)."""
+
+    path: Path
+    size: int
+
+    def lines(self) -> Iterator[bytes]:
+        """What `bytes.split(b"\\n")` gives, one held at a time."""
+        left = self.size
+        with self.path.open("rb") as handle:
+            while line := handle.readline(left):
+                left -= len(line)
+                if not line.endswith(b"\n"):
+                    yield line
+                    return
+                yield line[:-1]
+        yield b""
+
+    def starts_with(self, part: "LineFile") -> bool:
+        # Which is longer, before either is read: the hash of the start decides (R1).
+        return self.size >= part.size and (
+            store.sha256_file(self.path, part.size) == store.sha256_file(part.path, part.size)
+        )
+
+
+def lacks_only_owner_lines(source: bytes | LineFile, archived: bytes | LineFile) -> bool:
     """True when `archived` with some session-owner lines taken out is exactly
     `source`: the same bytes in the same order, and nothing in `source` that the
     archive lacks. A source line that matches is always kept, so an owner line
     still in both is not counted as missing."""
-    wanted = source.split(b"\n")
-    at = 0
-    for line in archived.split(b"\n"):
-        if at < len(wanted) and line == wanted[at]:
-            at += 1
+    wanted = _every_line(source)
+    want = next(wanted, None)
+    for line in _every_line(archived):
+        if want is not None and line == want:
+            want = next(wanted, None)
         elif not is_owner_line(line):
             return False
-    return at == len(wanted)
+    return want is None
 
 
-def _lines(data: bytes) -> tuple[list[bytes], bytes]:
-    """The lines that say something, account-owner lines left out, and a last line
-    that has no end yet."""
-    body, _, tail = data.rpartition(b"\n")
-    said = [one for one in body.split(b"\n") if one and not is_owner_line(one)]
-    return said, b"" if is_owner_line(tail) else tail
+def _every_line(copy: bytes | LineFile) -> Iterator[bytes]:
+    return iter(copy.split(b"\n")) if isinstance(copy, bytes) else copy.lines()
 
 
-def has_every_line(whole: bytes, part: bytes) -> bool:
+def _says(line: bytes) -> bool:
+    return bool(line) and not is_owner_line(line)
+
+
+def _starts_with(whole: bytes | LineFile, part: bytes | LineFile) -> bool:
+    if isinstance(whole, bytes):
+        return isinstance(part, bytes) and whole.startswith(part)
+    return isinstance(part, LineFile) and whole.starts_with(part)
+
+
+def has_every_line(whole: bytes | LineFile, part: bytes | LineFile) -> bool:
     """True when `whole` has every line of `part`, in order and as many times. A last
-    line cut in half counts when the next line of `whole` starts with it."""
-    if whole.startswith(part):
+    line cut in half counts when the next line of `whole` starts with it. Give two of a
+    kind: both bytes, or both files."""
+    if _starts_with(whole, part):
         return True
-    said, tail = _lines(whole)
-    if tail:
-        said.append(tail)
-    rest = iter(said)
-    wanted, half = _lines(part)
-    if not all(one in rest for one in wanted):
-        return False
-    return not half or next(rest, b"").startswith(half)
+    rest = filter(_says, _every_line(whole))
+    last = b""  # held back: a last line may have no end yet
+    for line in _every_line(part):
+        if _says(last) and last not in rest:
+            return False
+        last = line
+    return not _says(last) or next(rest, b"").startswith(last)
 
 
 def grew_after_trimming(held: bytes, offered: bytes) -> bool:

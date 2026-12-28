@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cc_warehouse import send, store
-from cc_warehouse.owner_lines import has_every_line, lacks_only_owner_lines
+from cc_warehouse.owner_lines import LineFile, has_every_line, lacks_only_owner_lines
 
 DROP_DIR = "drop"
 KEEP_DIR = "keep"
@@ -40,6 +40,9 @@ RECEIPT_FILE = "receipt.json"
 TRIMMED_FILE = "trimmed.json"
 LOCK = "intake"
 KEEP_RECEIPTS = 50
+# No machine's own batch comes near these: a list is about 20 MB at its full length.
+MAX_LIST_BYTES = 100 * 10**6
+MAX_FILE_BYTES = send.MAX_BATCH_BYTES
 
 _BATCH = re.compile(r"batch-\d{8}T\d{12}Z-[0-9a-f]{6}")
 _PACKED_SUFFIX = ".jsonl.zst"
@@ -113,15 +116,21 @@ def _read_json(path: Path) -> dict[str, object]:
         return {}
 
 
-def _put(new: Path | bytes, target: Path, mtime_ns: int) -> None:
+def _put(new: LineFile, target: Path, mtime_ns: int) -> None:
     """Place a checked file, with the date it has on its machine: the next copy
-    compares with it."""
+    compares with it. One that grew on its way is kept as far as it was listed."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(new, bytes):
-        store.atomic_write(target, new, check=True)
+    # Did it grow past the bytes its hash matched? Order only, never identity (R1).
+    if new.path.lstat().st_size > new.size:
+        listed = b"".join(store.file_blocks(new.path, new.size))
+        store.atomic_write(target, listed, check=True)
     else:
-        os.replace(new, target)
+        os.replace(new.path, target)
     os.utime(target, ns=(mtime_ns, mtime_ns))
+
+
+def _whole(path: Path) -> LineFile:
+    return LineFile(path, path.stat().st_size)
 
 
 class _Batch:
@@ -145,12 +154,13 @@ class _Batch:
             return REFUSED, "a link, or not a plain file"
         if found.st_nlink != 1:
             return REFUSED, "a file with a second name"
-        new = self._checked(source, one, found)
+        if one.size > MAX_FILE_BYTES:
+            return REFUSED, "larger than any file taken here"
+        new = self._checked(source, one)
         if new is None:
             return DAMAGED, ""
         if self._blocked(keep):
-            whole = new if isinstance(new, bytes) else new.read_bytes()
-            return self._beside(one, new, whole if _only_grows(one.path) else None), ""
+            return self._beside(one, new, by_lines=_only_grows(one.path)), ""
         if not os.path.lexists(keep):
             _put(new, keep, one.mtime_ns)
             return HELD, ""
@@ -178,17 +188,12 @@ class _Batch:
         above = [folder for folder in keep.parents if top in folder.parents]
         return any(folder.exists() and not folder.is_dir() for folder in above)
 
-    def _checked(
-        self, source: Path, one: send.Listed, found: os.stat_result
-    ) -> Path | bytes | None:
-        """The file when it is what the list says; its listed part when it grew on
-        its way; None when it is neither."""
+    def _checked(self, source: Path, one: send.Listed) -> LineFile | None:
+        """The file as far as the list says, which is all of it unless it grew on its
+        way; None when those bytes are not the listed ones."""
         if store.sha256_file(source, one.size) != one.sha256:
             return None
-        # Which is longer, asked of bytes already matched by hash (R1).
-        if found.st_size > one.size:
-            return b"".join(store.file_blocks(source, one.size))
-        return source
+        return LineFile(source, one.size)
 
     def _already(self, one: send.Listed, keep: Path) -> str:
         """A listed file that is not in the batch: held only if it is here now, read
@@ -205,22 +210,21 @@ class _Batch:
             return CLASH
         return MISSING
 
-    def _by_lines(self, one: send.Listed, new: Path | bytes, keep: Path, kept_sha: str) -> str:
+    def _by_lines(self, one: send.Listed, new: LineFile, keep: Path, kept_sha: str) -> str:
         """Two copies of a file that only grows: the one with every line of the other
         stays. Length does not matter, and account-owner lines do not count."""
-        offered = new if isinstance(new, bytes) else new.read_bytes()
-        kept = keep.read_bytes()
+        kept = _whole(keep)
         state = ""
-        if lacks_only_owner_lines(offered, kept):
+        if lacks_only_owner_lines(new, kept):
             state = TRIMMED
-        elif not lacks_only_owner_lines(kept, offered) and has_every_line(kept, offered):
+        elif not lacks_only_owner_lines(kept, new) and has_every_line(kept, new):
             state = SHORTER
         if state:
             self.trimmed[one.path] = [one.sha256, kept_sha, state]
             self.trimmed_changed = True
             return state
-        if not has_every_line(offered, kept):
-            return self._beside(one, new, offered)
+        if not has_every_line(new, kept):
+            return self._beside(one, new, by_lines=True)
         _put(new, keep, one.mtime_ns)
         return HELD
 
@@ -230,13 +234,13 @@ class _Batch:
             return []
         return sorted(p for p in folder.iterdir() if not store.is_temp_name(p.name))
 
-    def _beside(self, one: send.Listed, new: Path | bytes, lines: bytes | None = None) -> str:
+    def _beside(self, one: send.Listed, new: LineFile, *, by_lines: bool = False) -> str:
         """Keep a copy that neither replaces the kept one nor is held by it. The same
         copy grown later takes its own place there, so one clash stays one."""
         for copy in self._clashes(one.path):
             if store.sha256_file(copy) == one.sha256:
                 return CLASH
-            if lines is not None and has_every_line(lines, copy.read_bytes()):
+            if by_lines and has_every_line(new, _whole(copy)):
                 _put(new, copy, one.mtime_ns)
                 return CLASH
         _put(new, self.place / CLASH_DIR / one.path / one.sha256[:16], one.mtime_ns)
@@ -282,6 +286,21 @@ def _receipt(
     )
 
 
+def _too_much(folder: Path) -> str:
+    """Why a batch is not looked at, asked of the disk and not of its list: no sender of
+    ours goes over its own limits. Stops at the first one that is over."""
+    count = size = 0
+    for at, _folders, names in os.walk(folder):
+        for name in names:
+            count += 1
+            size += os.lstat(os.path.join(at, name)).st_size
+            if count > send.MAX_BATCH_FILES + 1:  # its list is one more
+                return f"it holds more than {send.MAX_BATCH_FILES:,} files"
+            if size > send.MAX_BATCH_BYTES + MAX_LIST_BYTES:
+                return f"it holds more than {send.MAX_BATCH_BYTES:,} bytes"
+    return ""
+
+
 def _take(place: Path, folder: Path) -> Receipt:
     data = b""
     try:
@@ -289,10 +308,17 @@ def _take(place: Path, folder: Path) -> Receipt:
             raise ValueError("the list is a link")
         if not send.inside(folder, send.FILES_DIR):
             raise ValueError("the files folder is a link")
+        if why := _too_much(folder):
+            raise ValueError(why)
+        # A limit on what is read, not a word about what it is (R1).
+        if (folder / send.LIST_FILE).stat().st_size > MAX_LIST_BYTES:
+            raise ValueError("it is larger than any list a machine makes")
         data = (folder / send.LIST_FILE).read_bytes()
         made = send.read_list(data)
         if made.batch != folder.name:
             raise ValueError("the list names another batch")
+        if len(made.files) > send.MAX_BATCH_FILES:
+            raise ValueError(f"it names more than {send.MAX_BATCH_FILES:,} files")
     except (OSError, ValueError) as exc:
         return _receipt(folder.name, data, error=f"the list could not be used: {exc}")
     batch = _Batch(place, folder / send.FILES_DIR)
