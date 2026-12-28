@@ -7,6 +7,7 @@ compact markdown variants are one implementation, not two near-verbatim copies
 """
 
 import base64
+import io
 import json
 import re
 from collections.abc import Mapping
@@ -2202,6 +2203,25 @@ def _files_index_html(conv: Conversation, anchors: _AnchorAllocator) -> str | No
     )
 
 
+class _Page:
+    """A page's bytes, one line per piece, as `b"\\n".join` would make them."""
+
+    def __init__(self) -> None:
+        self._out = io.BytesIO()
+
+    def add(self, *pieces: str) -> None:
+        for piece in pieces:
+            self.add_bytes(piece.encode("utf-8"))
+
+    def add_bytes(self, *line: bytes) -> None:
+        for some in line:
+            self._out.write(some)
+        self._out.write(b"\n")
+
+    def done(self) -> bytes:
+        return self._out.getvalue()  # shares the buffer, no second copy
+
+
 def _render_page(
     conv: Conversation,
     meta: ParsedSession,
@@ -2212,34 +2232,34 @@ def _render_page(
 ) -> bytes:
     anchors = _AnchorAllocator()
     cache: _BlockCache = {}
-    whole = _render(conv, meta, policy, source_hash, cache)
-    whole_payload = base64.b64encode(whole).decode("ascii")
-    parts = _document_head(_title(meta), options)
-    parts.append(f'<div id="whole-transcript" hidden data-copy-src="{whole_payload}"></div>')
+    whole_payload = base64.b64encode(_render(conv, meta, policy, source_hash, cache))
+    # Each piece goes into the page as bytes at once (ticket 28.9 Fix A, taken further
+    # for #13647): a piece held as str costs 4 bytes a character when it has an icon.
+    page = _Page()
+    page.add(*_document_head(_title(meta), options))
+    page.add_bytes(
+        b'<div id="whole-transcript" hidden data-copy-src="', whole_payload, b'"></div>'
+    )
+    del whole_payload
     variant = ' <span class="badges">(compact)</span>' if policy.variant_note else ""
-    parts.append(f"<h1>{_escape(_title(meta))}{variant}</h1>")
-    parts.append(_header_html(meta, conv, policy, anchors, source_hash, cache))
-    parts.append(_TOOLBAR)
-    parts.append('<main class="transcript">')
+    page.add(f"<h1>{_escape(_title(meta))}{variant}</h1>")
+    page.add(_header_html(meta, conv, policy, anchors, source_hash, cache))
+    page.add(_TOOLBAR)
+    page.add('<main class="transcript">')
     labels = _elapsed_labels(conv)
     for turn, elapsed in zip(conv.turns, labels, strict=True):
-        parts.extend(
-            _turn_html(turn, policy, repo, anchors, conv.prompt_count, elapsed, cache)
-        )
+        page.add(*_turn_html(turn, policy, repo, anchors, conv.prompt_count, elapsed, cache))
     index = _files_index_html(conv, anchors)
     if index is not None:
-        parts.append(index)
+        page.add(index)
     # _hljs_block can return "" (hljs="off") and its blank line is part of the
     # v1 output, so it goes in unfiltered. Only the date block is conditional.
-    parts.extend(["</main>", _hljs_block(options.hljs), _copy_script(options)])
+    page.add("</main>", _hljs_block(options.hljs), _copy_script(options))
     date_block = _date_block(options)
     if date_block:
-        parts.append(date_block)
-    parts.extend(["</body>", "</html>"])
-    # Same reasoning as _render's final join (ticket 28.9, Fix A): encode each
-    # fragment before joining, so the icons' astral-plane characters cannot
-    # force the entire multi-MB page into 4-byte-per-char storage.
-    return b"\n".join(p.encode("utf-8") for p in parts) + b"\n"
+        page.add(date_block)
+    page.add("</body>", "</html>")
+    return page.done()
 
 
 def render_html(data: bytes, options: RenderOptions) -> tuple[bytes, bytes]:
