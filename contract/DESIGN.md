@@ -3200,3 +3200,21 @@ The archive does not record ids, and it stays the only source of what is restore
 now takes each project's id from the catalog it replaces, when that can be read, and gives a
 project it does not know the next free number. With no old catalog, or a damaged one, every id
 is new. Each new id is counted in the report, with a line saying which settings to check.
+
+### 2026-12-28 - the server's intake has limits, and never holds a session whole
+
+Record: cc-warehouse #11540, stage 2, point 5 of its security round.
+
+`ccw intake` read both copies of a session into memory to compare them. For the largest
+session measured (592 MB) that took 3.0 GB, the server's whole limit. It now goes through
+them a line at a time (`owner_lines.LineFile`), with the same answers. One case still joins
+the bytes: a file that grew after its list was made (#13645).
+
+**What it refuses.** A batch over 50,000 files or 5 GB, counted on the disk and on its list,
+is set aside whole with an error receipt; a listed file over 5 GB is refused alone. These are
+the sender's own limits, so no honest batch meets them.
+
+**A packed file is opened only by `ccw compare`,** which gives up past 1 GB unpacked, whatever
+the file says of its own size, names it, and goes on. The intake never opens one. Anything
+that later opens a packed file a machine sent goes through the same limit (`cli._unzstd`).
+Tests: `tests/test_intake_limits.py`.
