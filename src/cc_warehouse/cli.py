@@ -1737,6 +1737,20 @@ def _open_rendered_page(config: Config, directory: Path, short: str) -> None:
             return
 
 
+def _replaced(config: Config, short: str) -> bool:
+    """Whether a newer copy has taken this one's place since it was looked up (#1673).
+    Says so, as a render of a replaced copy does."""
+    conn = catalog.open_catalog(config.root)
+    try:
+        if build.head_for_short(conn, short, config) is not None:
+            return False
+        why = build.why_not_head(conn, short, config)
+    finally:
+        conn.close()
+    print(f"nothing written: s:{short} {why}", file=sys.stderr)
+    return True
+
+
 def _render_session(session_key: str, rest: Sequence[str], *, open_flag: bool = False) -> int:
     """`ccw render --session s:<key>`: (re)project one stored session, the hook's
     detached child (DESIGN section 4). Projects only a CURRENT head through the shared
@@ -1795,14 +1809,22 @@ def _render_session(session_key: str, rest: Sequence[str], *, open_flag: bool = 
                 if not doctor.is_share_away(config):
                     raise
                 share_away = True
-        data = archive.read_payload(
-            config,
-            label=head.label,
-            first_ts=head.first_ts,
-            session_uuid=head.session_uuid,
-            short=head.short,
-            sha256=head.hash,
-        )
+        try:
+            data = archive.read_payload(
+                config,
+                label=head.label,
+                first_ts=head.first_ts,
+                session_uuid=head.session_uuid,
+                short=head.short,
+                sha256=head.hash,
+            )
+        except Exception:
+            # With no vault, a copy replaced since the lookup cannot be read at all.
+            if _replaced(config, short):
+                return 0
+            raise
+        if _replaced(config, short):
+            return 0
         if config.keep_projections:
             build.write_projection(directory, data, build.render_options(config), force=False)
         if not share_away:

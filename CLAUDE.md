@@ -216,7 +216,7 @@ Each of these cost something to learn. The full account is in the place named.
 - **Other projects still run an old exporter's hook** (`export_transcript.sh`). It cannot
   touch this archive, and the principal ruled "leave them" (2026-08-21).
 
-## Standing lessons (full form in HARNESS section 8)
+## Standing lessons (most have a fuller form in HARNESS section 8)
 
 - **Slice completeness is not contract completeness.** The oracle suite was written from the
   tickets, the tickets from the slice list. A green suite proves the code matches the TESTS;

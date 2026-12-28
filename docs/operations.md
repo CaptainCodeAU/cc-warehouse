@@ -9,10 +9,10 @@ below was verified directly (read the plist, read the script, ran `launchctl lis
 ## Scheduled jobs (launchd)
 
 Six jobs, all under `~/Library/LaunchAgents/`, all currently loaded
-(`launchctl list | grep captaincode`). A fifth entry there,
+(`launchctl list | grep captaincode`). Another entry there,
 `com.captaincodeau.hermes-o-backup-pull`, is unrelated to this project.
 
-Since 2026-10-10 the three `ccw-*` job files there are SYMLINKS into
+Since 2026-10-10 the `ccw-*` job files there (five now) are SYMLINKS into
 `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/` (the private repo
 `CaptainCodeAU/cc-warehouse-isolinear`), where the real files live with history; edit
 them there (its `README.md` says how to reload). Their logs moved the same day from
@@ -135,9 +135,7 @@ Notes:
   editing the exclude list and for serving the page over loopback; the scheduled job
   replaces only the rebuild half of it.
 - To run any of these manually right now: `launchctl kickstart -p gui/$(id -u)/<label>`.
-  To see a job's own header comment (why it exists, what it assumes): `cat
-  ~/Library/LaunchAgents/<label>.plist` - all four carry a substantial comment block at
-  the top explaining their own reasoning.
+  The job files carry no comments: why each one exists is in the table above.
 - `ccw sweep`, when it captures anything, also calls `build.build()` at the end of its own
   run (see `cli.py::_run_sweep`) - this is what actually renders a session that only
   `ccw sweep` (not the live SessionEnd hook) captured. `ccw-sweep.log` therefore reports

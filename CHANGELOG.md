@@ -26,6 +26,8 @@ Drawing the HTML pages takes less memory and time: sweeping the largest session 
 
 `ccw intake` no longer holds a session whole in memory when it grew after its list was made (#13645).
 
+`ccw render --session` writes nothing, and reports no error, when a newer copy of the session is saved just after it was looked up (#1673).
+
 ### 0.1.17 - 2026-12-28
 
 `ccw intake` compares two copies of a session a line at a time instead of holding both whole. With the largest session measured (592 MB) that took 3.0 GB of memory, the server's whole limit for it. It also sets aside whole a batch that holds, or lists, more than 50,000 files or 5 GB, and refuses a file over 5 GB. `ccw compare` gives up on a packed session that unpacks to more than 1 GB, names it, and goes on.

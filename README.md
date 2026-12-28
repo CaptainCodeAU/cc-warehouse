@@ -286,7 +286,7 @@ Configuration is TOML, read from two locations, lowest precedence first:
 
 Per-project overrides go in a `[project.<id>]` section. Environment variables
 (`CCW_ROOT`, `CCW_SKIP_HOOK`, `CCW_DESKTOP_ALERTS`, `CCW_VOICE_URL`, `CCW_VOICE_ID`,
-`CCW_OPEN_FOLDER`, `CCW_WEBHOOKS`) override files, and command-line flags override everything.
+`CCW_OPEN_FOLDER`) override files, and command-line flags override everything.
 
 The data root defaults to `~/cc-warehouse-data` and can be moved with `CCW_ROOT`
 or the `root` key.
