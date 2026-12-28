@@ -1,7 +1,7 @@
 # Operations
 
 What actually runs, on a schedule or at every Claude Code session, on the machine this
-warehouse lives on. Written 2026-09-01 (ticket 36) after a session had to rediscover all
+warehouse lives on. Written 2026-09-01 after a session had to rediscover all
 of this from scratch by reading launchd plists and hook scripts one at a time. Every fact
 below was verified directly (read the plist, read the script, ran `launchctl list`) on
 2026-09-01, not inferred from a docstring.
