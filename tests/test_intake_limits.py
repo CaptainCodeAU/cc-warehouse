@@ -7,13 +7,14 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
+from test_checked_writes import LossyDrive
 from test_compare_kinds import BASE, MAIN, PROJECT, Pair
 from test_compare_kinds import pair as pair  # the fixture
 from test_intake_batch import bad_batch, state
 from test_send_batch import SESSION, World, line, owner
 from test_send_batch import world as world  # the fixture
 
-from cc_warehouse import cli, compare, intake, send
+from cc_warehouse import cli, compare, intake, send, store
 from cc_warehouse.owner_lines import LineFile, has_every_line, lacks_only_owner_lines
 
 A, B, C = line("a"), line("b"), line("c")
@@ -57,6 +58,51 @@ def test_a_long_session_is_never_held_whole(world: World, change: str) -> None:
         "grown": None, "trimmed": intake.TRIMMED, "clash": intake.CLASH,
     }[change]  # fmt: skip
     assert peak < len(many) / 4, f"peak {peak:,} for {len(many):,} bytes"
+
+
+def grown_on_its_way(world: World) -> bytes:
+    """A long session in a batch, longer there than its list says. What was listed."""
+    many = b"".join(line(f"{n} " + "x" * 20_000) for n in range(1_000))
+    world.write(SESSION, many)
+    world.send()
+    with world.batch_file(SESSION).open("ab") as handle:
+        handle.write(A)
+    return many
+
+
+def test_a_session_that_grew_on_its_way_is_never_held_whole(world: World) -> None:
+    """#13645: 612 MB of memory for a 310 MB session, on the server."""
+    many = grown_on_its_way(world)
+    tracemalloc.start()
+    try:
+        receipt = intake.take(world.place)[-1]
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert receipt.ok
+    assert world.kept(SESSION) == many
+    assert peak < len(many) / 4, f"peak {peak:,} for {len(many):,} bytes"
+
+
+@pytest.mark.parametrize("times", [1, 99])
+def test_a_copy_the_drive_damages_is_never_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    """Damaged once, it is copied again; damaged every time, the file is not held."""
+    many = grown_on_its_way(world)
+    drive = LossyDrive(monkeypatch, times)
+    store.take_write_faults()
+    receipt = intake.take(world.place)[-1]
+    assert drive.hits
+    assert store.take_write_faults()
+    if times == 1:
+        assert receipt.ok
+        assert world.kept(SESSION) == many
+    else:
+        assert (SESSION, intake.ERROR) in [
+            (row.path.removeprefix(".claude/"), row.state) for row in receipt.files
+        ]
+        assert not (world.place / "keep/.claude" / SESSION).exists()
 
 
 def test_a_file_over_the_limit_is_refused_and_the_rest_go_on(

@@ -267,11 +267,44 @@ def _prove(tmp: Path, target: Path, data: bytes) -> None:
                 _write_all(fd, data)
         finally:
             os.close(fd)
-    raise OSError(
+    raise _not_kept(target)
+
+
+def _not_kept(target: Path) -> OSError:
+    return OSError(
         errno.EIO,
         f"the drive did not keep what was written, {_CHECKED_TRIES} times; not replaced",
         str(target),
     )
+
+
+def atomic_copy(source: Path, target: Path, size: int) -> None:
+    """Place the first `size` bytes of `source` at `target` without ever holding them:
+    a checked `atomic_write` for a file too large for memory (#13645). The copy is read
+    back past the cache, and replaces `target` only when it is what was read."""
+    lead = ".ccw" if target.name.startswith("_") else "."
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f"{lead}{target.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(name)
+    for attempt in range(1, _CHECKED_TRIES + 1):
+        digest = hashlib.sha256()
+        with tmp.open("wb") as handle:
+            for block in passing(file_blocks(source, size), digest.update):
+                handle.write(block)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if sha256_on_drive(tmp) == digest.hexdigest():
+            break
+        note_write_fault(f"damaged copy, try {attempt} of {_CHECKED_TRIES}: {target}")
+    else:
+        # Emptied, never deleted (R4), as in `_prove`.
+        os.close(os.open(tmp, os.O_WRONLY | os.O_TRUNC))
+        raise _not_kept(target)
+    try:
+        os.chmod(tmp, stat.S_IMODE(os.stat(target).st_mode))
+    except OSError:
+        pass  # no existing target: keep mkstemp's safe default
+    os.replace(tmp, target)
 
 
 def write_if_changed(path: Path, data: bytes, *, check: bool = False) -> bool:

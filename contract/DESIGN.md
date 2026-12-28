@@ -3207,8 +3207,9 @@ Record: cc-warehouse #11540, stage 2, point 5 of its security round.
 
 `ccw intake` read both copies of a session into memory to compare them. For the largest
 session measured (592 MB) that took 3.0 GB, the server's whole limit. It now goes through
-them a line at a time (`owner_lines.LineFile`), with the same answers. One case still joins
-the bytes: a file that grew after its list was made (#13645).
+them a line at a time (`owner_lines.LineFile`), with the same answers. One case still joined
+the bytes, a file that grew after its list was made; it is copied in blocks since
+`store.atomic_copy` (#13645, the same day).
 
 **What it refuses.** A batch over 50,000 files or 5 GB, counted on the disk and on its list,
 is set aside whole with an error receipt; a listed file over 5 GB is refused alone. These are

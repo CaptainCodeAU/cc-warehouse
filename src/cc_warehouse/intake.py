@@ -122,8 +122,7 @@ def _put(new: LineFile, target: Path, mtime_ns: int) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     # Did it grow past the bytes its hash matched? Order only, never identity (R1).
     if new.path.lstat().st_size > new.size:
-        listed = b"".join(store.file_blocks(new.path, new.size))
-        store.atomic_write(target, listed, check=True)
+        store.atomic_copy(new.path, target, new.size)
     else:
         os.replace(new.path, target)
     os.utime(target, ns=(mtime_ns, mtime_ns))
