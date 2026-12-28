@@ -30,7 +30,7 @@ names each job's log as its `stdout path`.
 | `com.captaincodeau.ccw-sweep` | daily 02:00 (was 12:30 until 2026-09-30); no scheduled wake, so on a sleeping Mac it runs at the first wake after 02:00 | `ccw sweep --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-sweep.log` |
 | `com.captaincodeau.ccw-ended` | hourly, minute 25 (since 2026-12-28, #12822) | `ccw sweep --ended --quiet`: saves, with pages, each session idle for 30 minutes that ended without its hook, which is what closing a tab does | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-ended.log` |
 | `com.captaincodeau.ccw-repair` | daily 15:30 (was 12:45 until 2026-09-29, ticket 44) | `ccw repair --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-repair.log` |
-| `com.captaincodeau.ccw-archive` | weekly, Sunday 05:00 (was 03:00 until 2026-09-30, moved clear of the 02:00 sweep) | `ccw archive --to /Volumes/mac/cc-warehouse-archive --marked` (`--marked` since 2026-12-25, #11481), then, only if that exits 0, `ccw archive --to /Volumes/mac/cc-warehouse-archive --verify` and one dated `weekly live verify ... exit N` line; the job's exit code is the verify's (since 2026-11-28, Gavin's Network_Plan Q23: A, "weekly archive check"; built under #8532, closed 2026-11-28) (was `~/cc-warehouse-archive` until 2026-09-29, ticket 44) | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-archive.log` |
+| `com.captaincodeau.ccw-archive` | weekly, Sunday 05:00 (was 03:00 until 2026-09-30, moved clear of the 02:00 sweep) | `ccw archive --to /Volumes/mac/cc-warehouse-archive --marked` (`--marked` since 2026-12-25, #11481). The full check (`--verify`) ran here from 2026-11-28 to 2026-12-27; since 2026-12-28 a server does it each Monday 09:30 from a read-only snapshot of the same archive (#11540), and a watch on the server alerts when it fails or is missed | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-archive.log` |
 | `com.captaincodeau.ccw-catalog-copy` | daily 01:30 (since 2026-11-28, Gavin's cc-warehouse Q3: A) | `sqlite3 .backup` of `~/cc-warehouse-data/catalog.sqlite` into `~/Library/Caches/cc-warehouse/catalog-copy.sqlite` (overwritten each night), `PRAGMA integrity_check`, copy to `<archive>/_catalog-backup.sqlite.tmp`, sha256 compared, then renamed to `_catalog-backup.sqlite`, all three in ccw's own Python (since 2026-11-29: under launchd macOS refuses `/bin/cp` and `touch` on the share, which failed the first scheduled run); refuses without `_archive-root.json`. Any failure logs one line and adds a bug record in cc-warehouse, so the next session sees it. Keeps the path aliases that `ccw reindex` cannot rebuild inside the share's host backup (#8531). 24 s on 2026-11-28 | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-catalog-copy.log` |
 | `com.captaincodeau.ccstats-dashboard` | daily 13:00 | `.venv/bin/python3 tools/ccstats/refresh.py --quiet` | `~/.claude/logs/ccstats-dashboard.log` |
 
@@ -91,12 +91,12 @@ Notes:
   ccstats-dashboard keeps the older convention: `--quiet` means no stdout on success, so
   its empty log is the healthy state. Check `launchctl list` for a job's last exit status
   (the number after the PID column; `0` is success) rather than trusting a log alone.
-- `ccw-archive` first rebuilds the archive tree incrementally, then, only if that exits
-  0, runs the full-tree integrity check `ccw archive --to <dir> --verify` (which writes
-  nothing), chained since 2026-11-28 (the table above). Before that day the check was run
-  only by hand; as of 2026-09-01 it had not been run for an unknown length of time. What
-  that check proves, and what it does not (it never compares the archive with the local
-  catalog or vault): `docs/archive-verify.md`.
+- `ccw-archive` rebuilds the archive tree incrementally. It no longer checks the tree: the
+  server's weekly run of `ccw archive --to <dir> --verify` (which writes nothing) took that
+  over on 2026-12-28, once its first run by itself agreed with this Mac's last one (0
+  problems on both; the server's 6 extra folders were the 6 sessions saved in between).
+  What that check proves, and what it does not (it never compares the archive with the
+  local catalog or vault): `docs/archive-verify.md`.
 - **`ccstats-dashboard` is not part of `ccw` and does not touch the warehouse.** Its
   day to day commands are collected in `tools/ccstats/CHEATSHEET.md`, beside the script. It runs
   `tools/ccstats/refresh.py` (added 2026-09-04), which calls `collect.py`, then
@@ -456,7 +456,8 @@ build started. What to expect:
   check minus a day.
 - `ccw build` and `ccw archive --to ... --verify` by hand still check and hash everything.
 - `ccw archive --to ... --marked` (since 2026-12-25, #11481) uses the same markers: it re-hashes
-  side files only in marked folders. Use it only where `--verify` runs straight after.
+  side files only in marked folders. Use it only where a full `--verify` follows; for this archive that is
+  the server's, the next day.
 - A sweep keeps `subagents-filed.json` in the warehouse folder (#8759): the sub-agents already
   filed. Each archived copy is still read in full once in 7 days. Deleting the file is safe; the
   next sweep reads every copy once.
