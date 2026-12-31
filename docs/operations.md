@@ -180,6 +180,15 @@ SessionEnd/SessionStart wiring for THIS repo's own hooks lives in the plugin's o
 externally-owned script) happens to be wired instead. Checking only one of these two
 files gives an incomplete picture either way.
 
+### What a session's end also starts: the send to the server (#11540, since 2026-12-31)
+
+With a `[send]` table in config.toml, the capture hook starts `ccw send --after-session` as a
+detached child, which copies what is new to the server's drop folder. The capture never waits
+for it, and nothing goes between 05:00 and 09:00. It sends nothing until one `ccw send --all`
+has had a yes; here that was the first full send, 2026-12-31 18:11 (86,489 files). `ccw doctor`
+has a `send` line for it. No scheduled job sends yet: the daily and the weekly send are not
+switched on.
+
 ### Picking up a change to the plugin's hooks
 
 The hooks run from a CACHED COPY, not from this checkout:
