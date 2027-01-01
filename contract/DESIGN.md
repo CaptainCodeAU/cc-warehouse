@@ -3323,3 +3323,24 @@ only the server has that one's words, so packing waits until the way back is no 
 **Left open:** a rename from this machine. A rename anywhere moves no folder: new versions go
 under the new label, and the old folder stays as it was. Tests: `tests/test_send_only.py`,
 `tests/test_send_only_doctor.py`, `tests/test_health.py`.
+
+
+### 2027-01-02 - the nightly compare: 2 kinds for files written over in the night
+
+Record: cc-warehouse #11540, stage 2. The first real night had 5 unexplained files, all in the
+group "files rewritten between the sweeps", in 3 sessions that worked between 2 and 5 AM. So
+2 kinds were added, as the entry of 2026-12-26 says it is done: 11 in all.
+
+**"rewritten files, the Mac has the older".** A title, a sub-agent's `meta.json` or
+`precompact.json` that differs. A confirmed list must name the server's bytes for that file in a
+batch since the Mac's sweep began, and none may name the Mac's in that batch or later.
+
+**"older compaction drafts only the Mac has".** Claude Code keeps one `precompact.json` and
+removes it once used, so the sender may never see the one the Mac's sweep kept. It passes only
+when it is this session's own, the Mac's transcript is the start of the server's, and the server
+holds what came after it: a later draft that was sent, or the session's own compaction, later by
+the clock and below the line the draft was made at. Measured on 83 real drafts of 8 days: 21
+were gone from the source and all 21 pass; 62 were still there and none does.
+
+A draft the server held on an earlier night and lacks now is "lost", as with file history.
+Agreed with Network_Plan-main (67ab7d8b), which asked for the 2 tests on the transcript.

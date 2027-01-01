@@ -1,7 +1,7 @@
 """Compare the Mac's archive with the server's, once a night (#11540, stage 2).
 
 Both archives are made from the same Claude files, by two sweeps. Every file of both
-is read and hashed; a difference is one of 9 harmless kinds, each with its own test
+is read and hashed; a difference is one of 11 harmless kinds, each with its own test
 and its own count, or it is unexplained. A night is clean when nothing is unexplained
 and everything around the compare went well, and the count of clean nights in a row
 starts again at 0 when one is not.
@@ -49,6 +49,8 @@ MORE = "server has more"
 NOTES = "ccw's own notes"
 MEMORY = "older memory versions"
 DATES = "file dates"
+REPLACED = "rewritten files, the Mac has the older"
+SPENT = "older compaction drafts only the Mac has"
 COPY_REAL_NAME = "copies not sent, refused real name"
 COPY_UNNAMED = "copies not sent, no transcript names it"
 COPY_PACKED = "copies not sent, transcript is packed"
@@ -61,6 +63,8 @@ KINDS = (
     NOTES,
     MEMORY,
     DATES,
+    REPLACED,
+    SPENT,
     COPY_REAL_NAME,
     COPY_UNNAMED,
     COPY_PACKED,
@@ -89,6 +93,8 @@ PACKED_DIFFERS = "a packed file that differs from its plain twin"
 PACKED_UNREAD = "a packed file nothing here can read"
 # Four that ordinary work is expected to make, and no kind covers. They are unexplained
 # like the rest, and counted apart to show whether a kind is needed (agreed 2026-12-26).
+# The first real night showed that for REWRITTEN: two kinds take what can be proved of it
+# (2027-01-02), and what is left here is what could not.
 TWO_MOMENTS = "side files caught at two moments"
 REWRITTEN = "files rewritten between the sweeps"
 AFTER_SEND = "filed on the Mac after the send"
@@ -144,6 +150,8 @@ _REWRITTEN = frozenset(
     }
 )
 _PRECOMPACT = frozenset({archive.PRECOMPACT_FILE, archive.PRECOMPACT_HISTORY_DIR})
+# The server holds these for good, and a kind can excuse that it lacks one.
+_HELD_BY_NAME = frozenset({archive.FILE_HISTORY_DIR, *_PRECOMPACT})
 # What `archive` puts in the name of a second version of a side file.
 _VERSION_MARK = re.compile(r"\.[0-9a-f]{12}(?=(\.[^./]*)?$)")
 # Files ccw writes beside others, saying nothing of their own.
@@ -404,6 +412,8 @@ class _Sent:
         # sha256 -> path -> whether a receipt that is still here said held
         self._listed: dict[str, dict[str, bool]] = {}
         self._memory: dict[str, tuple[str, str]] = {}  # path -> its last hash, and batch
+        # a file with one name that is written over -> each hash, and its last batch
+        self._versions: dict[str, dict[str, str]] = {}
         # a path some receipt refused -> the batches that did bring it
         self._refused: dict[str, set[str]] = {
             path: set() for row in receipts.values() for path in _not_held(row)
@@ -441,6 +451,8 @@ class _Sent:
             paths[one.path] = paths.get(one.path, False) or receipt is not None
             if _tail_of(one.path)[2:3] == [send.MEMORY_DIR]:
                 self._memory[one.path] = (one.sha256, made.batch)
+            if _written_over(one.path.rpartition("/")[2]) in _REWRITTEN:
+                self._versions.setdefault(one.path, {})[one.sha256] = made.batch
 
     def held(self, sha256: str, wanted: Callable[[list[str]], bool]) -> bool:
         """True when a confirmed list names these bytes at a path `wanted` accepts."""
@@ -486,6 +498,17 @@ class _Sent:
         return any(
             newest == sha256 and batch >= since and wanted(_tail_of(path))
             for path, (newest, batch) in self._memory.items()
+        )
+
+    def replaced(self, old: str, new: str, wanted: Callable[[list[str]], bool]) -> bool:
+        """True when the machine sent `new` for one file since its own sweep began, and
+        did not send `old` for it in that batch or later: `new` is the later version. A
+        batch that came after the server's sweep changes nothing."""
+        return any(
+            (batch := versions.get(new, "")) >= (self.tonight or "0")
+            and versions.get(old, "") < batch
+            and wanted(_tail_of(path))
+            for path, versions in self._versions.items()
         )
 
     def _homes(self) -> list[Path]:
@@ -643,6 +666,60 @@ def _memory_path(below: list[str]) -> Callable[[list[str]], bool]:
     return wanted
 
 
+def _written_over(name: str) -> str:
+    """What the archive calls a file Claude Code writes over, by the name it was sent
+    with: a sub-agent's `agent-<id>.meta.json` is `meta.json` in its own folder."""
+    return "meta.json" if name.endswith(".meta.json") else name
+
+
+@dataclass(frozen=True)
+class _Draft:
+    """A compaction Claude Code worked out ahead of time: when, and after which line."""
+
+    made: datetime
+    after: str
+
+
+def _draft(file: _File, session: str) -> _Draft | None:
+    """What a draft says of itself, when it is one of this session's. None for anything
+    else."""
+    try:
+        row = send.as_row(json.loads(file.path.read_bytes()))
+        made = datetime.fromisoformat(send.as_text(row.get("createdAt")))
+    except (ValueError, RecursionError):
+        return None
+    after = send.as_text(row.get("precomputedAtUuid"))
+    mine = made.tzinfo is not None and after and row.get("sessionId") == session
+    return _Draft(made, after) if mine else None
+
+
+def _compacted_after(transcript: Path, draft: _Draft, session: str) -> bool:
+    """True when this session was compacted after the draft: later by the clock, and
+    further down the transcript than the line the draft was made at. A line another
+    session left here names that session, and does not count."""
+    reached = False
+    with transcript.open("rb") as lines:
+        for line in lines:
+            if (b"compact_boundary" if reached else draft.after.encode()) not in line:
+                continue
+            try:
+                row = send.as_row(json.loads(line))
+                if not reached:
+                    reached = row.get("uuid") == draft.after
+                    continue
+                at = datetime.fromisoformat(send.as_text(row.get("timestamp")))
+            except (ValueError, RecursionError):
+                continue
+            if (
+                row.get("subtype") == "compact_boundary"
+                and row.get("sessionId") == session
+                and at.tzinfo
+                and at > draft.made
+            ):
+                return True
+    return False
+
+
 def _first_name(rel: str) -> str:
     """The name a side file came with, without the mark of a second version."""
     return _VERSION_MARK.sub("", rel)
@@ -734,7 +811,7 @@ class _Judge:
         first_names = {_first_name(rel) for rel in theirs}
         for rel in sorted(ours.keys() | theirs.keys()):
             one, two = ours.get(rel), theirs.get(rel)
-            if two and rel.startswith(f"{archive.FILE_HISTORY_DIR}/"):
+            if two and rel.partition("/")[0] in _HELD_BY_NAME:
                 self._hold(f"{name}/{rel}")
             tokens = [session]
             if rel.startswith(f"{archive.SUBAGENTS_DIR}/"):
@@ -745,6 +822,10 @@ class _Judge:
                 self.counts[NOTES] += 1
             elif rel in _FOLLOWERS and mac is None:
                 self._followers.append((name, rel, name))
+            elif one and two and self._replaced(rel, one, two, tokens):
+                self.counts[REPLACED] += 1
+            elif one and self._spent(name, rel, one, session, ours, theirs):
+                self.counts[REPLACED if two else SPENT] += 1
             elif one and two:
                 self._both(name, rel, one, two, tokens, session)
             elif two:
@@ -753,6 +834,54 @@ class _Judge:
                 self._mac_only(name, rel, one, ours, session, first_names, theirs.get(main))
         if mac and server:
             self._pages(name, session, mac, server)
+
+    def _replaced(self, rel: str, mac: _File, server: _File, tokens: Collection[str]) -> bool:
+        """A file with one name that Claude Code wrote over after the Mac's sweep read it,
+        proved by what the machine sent: the server has the later version."""
+        last = rel.rpartition("/")[2]
+        if last not in _REWRITTEN:
+            return False
+        from_here = _from(rel, tokens)
+        return self.sent.replaced(
+            mac.sha256,
+            server.sha256,
+            lambda sent: _written_over(sent[-1]) == last and from_here(sent),
+        )
+
+    def _spent(
+        self,
+        name: str,
+        rel: str,
+        mac: _File,
+        session: str,
+        ours: Mapping[str, _File],
+        theirs: Mapping[str, _File],
+    ) -> bool:
+        """A compaction draft the Mac's sweep saw and the sender no longer found. Claude
+        Code keeps one draft, and removes it once used, so it is harmless only when the
+        server holds what came after it: a later draft the machine sent, or a compaction
+        in the transcript that is later than the draft. And the Mac's transcript must be
+        the start of the server's, or the two are not one session going on."""
+        if rel.partition("/")[0] not in _PRECOMPACT:
+            return False
+        latest = theirs.get(archive.PRECOMPACT_FILE)
+        sent = latest is not None and self.sent.held(latest.sha256, _from(rel, [session]))
+        if rel in theirs:
+            # The server's own draft must be one it was sent, or one the Mac has too.
+            if not sent and theirs[rel].sha256 not in {one.sha256 for one in ours.values()}:
+                return False
+        elif self._lost(f"{name}/{rel}"):
+            return False
+        draft = _draft(mac, session)
+        mine, whole = (side.get(f"{session}{_JSONL}") for side in (ours, theirs))
+        if draft is None or mine is None or whole is None:
+            return False
+        if mine.sha256 != whole.sha256 and _behind(mine.path, whole.path)[0] not in ("", _MAC):
+            return False
+        later = _draft(latest, session) if latest and sent else None
+        if later and later.made > draft.made:
+            return True
+        return _compacted_after(whole.path, draft, session)
 
     def _was_sent(self, rel: str, file: _File, tokens: Collection[str], session: str) -> bool:
         if rel == archive.PROMPTS_FILE:

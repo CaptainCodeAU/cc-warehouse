@@ -206,6 +206,8 @@ def harmless(night: compare.Night, **expected: int) -> None:
         "notes": compare.NOTES,
         "memory": compare.MEMORY,
         "dates": compare.DATES,
+        "replaced": compare.REPLACED,
+        "spent": compare.SPENT,
         "real_name": compare.COPY_REAL_NAME,
         "unnamed": compare.COPY_UNNAMED,
         "packed": compare.COPY_PACKED,
@@ -1052,6 +1054,212 @@ def test_memory_in_the_other_folder_of_its_project_has_its_own_word(pair: Pair) 
     unexplained(
         pair.night(), (mac, "", compare.SHARED_MEMORY), (server, "", compare.SHARED_MEMORY)
     )
+
+
+# --- files written over between the two sweeps (the first real night, 2027-01-02) -------
+
+SIDE = f"{PROJECT}/{UUID}"
+BOUNDARY = "compact_boundary"
+POINT = "cccccccc-1111-4111-8111-cccccccccccc"
+# The line a draft is made at.
+TALK = BASE + jsonl(
+    entry("user", "go on", "2026-01-05T10:30:00.000Z", session_id=UUID, uuid=POINT)
+)
+
+
+def draft(hour: int, session: str = UUID) -> bytes:
+    """A compaction Claude Code worked out ahead of time, as it writes it."""
+    at = f"2026-01-10T{hour:02}:00:00.000Z"
+    row = {"version": 7, "sessionId": session, "createdAt": at, "precomputedAtUuid": POINT}
+    return json.dumps(row).encode()
+
+
+def compaction(hour: int, subtype: str = BOUNDARY, session: str = UUID) -> bytes:
+    at = f"2026-01-10T{hour:02}:00:00.000Z"
+    row = {"type": "system", "subtype": subtype, "timestamp": at, "sessionId": session}
+    return json.dumps(row).encode() + b"\n"
+
+
+def keep_draft(pair: Pair, root: Path, data: bytes, *, latest: bool = True) -> str:
+    """One draft as a sweep files it. Returns its dated twin's name in the folder."""
+    twin = f"precompact-history/{store.sha256_hex(data)[:12]}.json"
+    pair.write(root, f"{FOLDER}/{twin}", data)
+    if latest:
+        pair.write(root, f"{FOLDER}/precompact.json", data)
+    return twin
+
+
+def test_a_title_changed_since_the_macs_sweep_is_harmless(pair: Pair) -> None:
+    pair.write(pair.mac, f"{FOLDER}/custom-title.json", b'{"customTitle": "old"}')
+    new = b'{"customTitle": "new"}'
+    pair.write(pair.server, f"{FOLDER}/custom-title.json", new)
+    pair.ready()
+    pair.send({f"{SIDE}/custom-title.json": new})
+    harmless(pair.night(sent=False), replaced=1)
+
+
+def test_a_title_the_server_is_behind_on_is_unexplained(pair: Pair) -> None:
+    old, new = b'{"customTitle": "old"}', b'{"customTitle": "new"}'
+    pair.write(pair.mac, f"{FOLDER}/custom-title.json", new)
+    pair.write(pair.server, f"{FOLDER}/custom-title.json", old)
+    pair.ready()
+    pair.send({f"{SIDE}/custom-title.json": old})
+    pair.clock[0] += timedelta(minutes=5)
+    pair.send({f"{SIDE}/custom-title.json": new})
+    unexplained(pair.night(sent=False), (FOLDER, "custom-title.json", compare.REWRITTEN))
+
+
+def test_a_title_sent_before_the_macs_sweep_proves_nothing(pair: Pair) -> None:
+    old = b'{"customTitle": "old"}'
+    pair.write(pair.mac, f"{FOLDER}/custom-title.json", b'{"customTitle": "new"}')
+    pair.write(pair.server, f"{FOLDER}/custom-title.json", old)
+    pair.clock[0] = FIRST_NIGHT - timedelta(hours=3)
+    pair.send({f"{SIDE}/custom-title.json": old})
+    (pair.home / SIDE / "custom-title.json").rename(pair.top / "moved-away.json")
+    unexplained(pair.night(), (FOLDER, "custom-title.json", compare.REWRITTEN))
+
+
+def test_a_title_of_another_session_proves_nothing(pair: Pair) -> None:
+    new = b'{"customTitle": "new"}'
+    pair.write(pair.mac, f"{FOLDER}/custom-title.json", b'{"customTitle": "old"}')
+    pair.write(pair.server, f"{FOLDER}/custom-title.json", new)
+    pair.ready()
+    pair.send({f"{PROJECT}/{OTHER}/custom-title.json": new})
+    unexplained(pair.night(sent=False), (FOLDER, "custom-title.json", compare.REWRITTEN))
+
+
+def test_a_version_sent_after_the_servers_sweep_changes_nothing(pair: Pair) -> None:
+    """A session that goes on renames again before the compare runs."""
+    new = b'{"customTitle": "new"}'
+    pair.write(pair.mac, f"{FOLDER}/custom-title.json", b'{"customTitle": "old"}')
+    pair.write(pair.server, f"{FOLDER}/custom-title.json", new)
+    pair.ready()
+    pair.send({f"{SIDE}/custom-title.json": new})
+    pair.clock[0] += timedelta(hours=4)
+    pair.send({f"{SIDE}/custom-title.json": b'{"customTitle": "newest"}'})
+    harmless(pair.night(sent=False), replaced=1)
+
+
+def test_a_sub_agents_note_written_over_is_harmless_too(pair: Pair) -> None:
+    agent = subagent_session(AGENT, UUID)
+    pair.both(f"{AGENT_DIR}/{AGENT}.jsonl", agent)
+    pair.write(pair.mac, f"{AGENT_DIR}/meta.json", b'{"description": "a"}')
+    new = b'{"description": "b"}'
+    pair.write(pair.server, f"{AGENT_DIR}/meta.json", new)
+    pair.ready()
+    pair.send({f"{SIDE}/subagents/agent-{AGENT}.meta.json": new})
+    harmless(pair.night(sent=False), replaced=1)
+
+
+def test_a_draft_replaced_by_a_later_one_is_harmless(pair: Pair) -> None:
+    """What the first night had: the Mac's draft and its dated twin, the server's own."""
+    keep_draft(pair, pair.mac, draft(1))
+    keep_draft(pair, pair.server, draft(4))
+    pair.ready()
+    pair.send({f"{SIDE}/precompact.json": draft(4)})
+    harmless(pair.night(sent=False), replaced=1, spent=1, more=1)
+
+
+def test_a_later_draft_that_was_never_sent_excuses_nothing(pair: Pair) -> None:
+    mac = keep_draft(pair, pair.mac, draft(1))
+    server = keep_draft(pair, pair.server, draft(4))
+    night = pair.night()
+    assert {(one.file, one.why) for one in night.unexplained} == {
+        (mac, compare.REWRITTEN),
+        (server, compare.NO_LIST),
+        ("precompact.json", compare.REWRITTEN),
+    }
+
+
+def test_an_earlier_draft_does_not_excuse_a_later_one(pair: Pair) -> None:
+    mac = keep_draft(pair, pair.mac, draft(4))
+    keep_draft(pair, pair.server, draft(1))
+    pair.clock[0] = FIRST_NIGHT - timedelta(hours=3)
+    pair.send({f"{SIDE}/precompact.json": draft(1)})
+    (pair.home / SIDE / "precompact.json").rename(pair.top / "moved-away.json")
+    unexplained(
+        pair.night(),
+        (FOLDER, mac, compare.REWRITTEN),
+        (FOLDER, "precompact.json", compare.REWRITTEN),
+    )
+
+
+def test_a_draft_that_was_used_before_the_send_is_harmless(pair: Pair) -> None:
+    """Claude Code removes a draft once it is used, so the server never sees it."""
+    whole = TALK + compaction(4)
+    pair.session(TALK, whole)
+    keep_draft(pair, pair.mac, draft(1))
+    pair.ready()
+    pair.send({f"{PROJECT}/{MAIN}": whole})
+    harmless(pair.night(sent=False), open=1, spent=2)
+
+
+def test_a_used_draft_beside_an_older_one_both_hold_is_harmless(pair: Pair) -> None:
+    whole = TALK + compaction(4)
+    pair.session(TALK, whole)
+    keep_draft(pair, pair.mac, draft(0), latest=False)
+    keep_draft(pair, pair.server, draft(0))
+    keep_draft(pair, pair.mac, draft(1))
+    pair.ready()
+    pair.send({f"{PROJECT}/{MAIN}": whole})
+    harmless(pair.night(sent=False), open=1, replaced=1, spent=1)
+
+
+@pytest.mark.parametrize(
+    "talk",
+    [
+        TALK,
+        TALK + compaction(0),
+        TALK + compaction(4, "turn_duration"),
+        TALK + compaction(4, session=OTHER),  # came in from a session this one goes on from
+        BASE + compaction(4) + TALK.removeprefix(BASE),  # stands before the draft's line
+        BASE + compaction(4),  # the draft's line is not here at all
+    ],
+)
+def test_a_draft_nothing_came_after_is_unexplained(pair: Pair, talk: bytes) -> None:
+    pair.session(talk)
+    twin = keep_draft(pair, pair.mac, draft(1))
+    unexplained(
+        pair.night(),
+        (FOLDER, twin, compare.REWRITTEN),
+        (FOLDER, "precompact.json", compare.REWRITTEN),
+    )
+
+
+@pytest.mark.parametrize("data", [draft(1, OTHER), b"[]", b"{", b'{"createdAt": 1}'])
+def test_only_a_draft_of_this_session_can_be_spent(pair: Pair, data: bytes) -> None:
+    pair.session(TALK + compaction(4))
+    twin = keep_draft(pair, pair.mac, data, latest=False)
+    unexplained(pair.night(), (FOLDER, twin, compare.REWRITTEN))
+
+
+@pytest.mark.parametrize("sent", [True, False])
+@pytest.mark.parametrize("mac", [TALK + more("mine"), TALK + compaction(4) + more("mine")])
+def test_no_draft_is_excused_when_the_server_has_another_text(
+    pair: Pair, mac: bytes, sent: bool
+) -> None:
+    """The Mac's transcript holds a line the server lacks: not one session going on."""
+    whole = TALK + compaction(4)
+    pair.session(mac, whole)
+    twin = keep_draft(pair, pair.mac, draft(1), latest=not sent)
+    files = {f"{PROJECT}/{MAIN}": whole}
+    if sent:
+        keep_draft(pair, pair.server, draft(4))
+        files[f"{SIDE}/precompact.json"] = draft(4)
+    pair.ready()
+    pair.send(files)
+    night = pair.night(sent=False)
+    assert (FOLDER, twin) in {(one.name, one.file) for one in night.unexplained}
+    assert night.counts.get(compare.SPENT, 0) == 0
+
+
+def test_a_draft_the_server_lost_is_unexplained(pair: Pair) -> None:
+    pair.session(TALK + compaction(4))
+    twin = keep_draft(pair, pair.mac, draft(1), latest=False)
+    keep_draft(pair, pair.server, draft(1), latest=False)
+    harmless(pair.night())
+    (pair.server / FOLDER / twin).rename(pair.top / "moved-away.json")
+    unexplained(pair.night(1), (FOLDER, twin, compare.LOST))
 
 
 # --- the line test, read from disk -----------------------------------------------------
