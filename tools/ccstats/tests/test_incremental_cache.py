@@ -54,7 +54,8 @@ def _corpus(tmp_path: Path, monkeypatch, files: dict[str, bytes]) -> tuple[Path,
     proj.mkdir(parents=True)
     for name, data in files.items():
         (proj / name).write_bytes(data)
-    monkeypatch.setattr(collect, "ARCHIVE", tmp_path / "no-archive")
+    (tmp_path / "empty-archive").mkdir()
+    monkeypatch.setattr(collect, "ARCHIVE", tmp_path / "empty-archive")
     monkeypatch.setattr(collect, "LIVE", live_root)
     return tmp_path / "out", proj
 

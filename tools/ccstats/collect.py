@@ -936,6 +936,22 @@ class Source:
         self.listed = listed
 
 
+def _archive_away() -> bool:
+    """Whether the configured archive cannot be seen now, said on stderr (#13903).
+
+    The archive is on a network drive. Counting only what is in ~/.claude while it is
+    away would publish a much smaller history as if it were the whole, so the run stops
+    and the last good numbers stay."""
+    if ARCHIVE.is_dir():
+        return False
+    print(
+        f"error: the archive at {ARCHIVE} is not there (is its drive connected?);"
+        " nothing was counted and the last numbers stay",
+        file=sys.stderr,
+    )
+    return True
+
+
 def discover_archive() -> list[Source]:
     """`<root>/<label>/<stamp>_<uuid>/` folders, plus their `subagents/` trees."""
     found: list[Source] = []
@@ -1493,6 +1509,9 @@ def main() -> int:
         print(f"cannot use output directory: {out.root}", file=sys.stderr)
         return 2
 
+    if _archive_away():
+        return 1
+
     started = time.time()
     say(f"scanning\n  archive: {ARCHIVE}\n  live:    {LIVE}")
     say(f"  zone:    {_LOCAL_TZ_NAME}  <- {_LOCAL_TZ_SOURCE}")
@@ -1561,6 +1580,11 @@ def main() -> int:
             winners[key] = copy
         if found.by == "list":
             others.setdefault(key, []).append(prior if wins else copy)
+
+    # Asked again after the long look: a drive that left half way makes every file
+    # after that moment unreadable, which reads the same as "not there".
+    if _archive_away():
+        return 1
 
     say(f"{len(winners):,} distinct sessions ({superseded:,} duplicate payloads collapsed)")
 

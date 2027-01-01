@@ -268,7 +268,8 @@ def _run_collect(tmp_path, monkeypatch, extra_argv=()):
             assistant("2026-06-10T01:00:05.000Z"),
         )
     )
-    monkeypatch.setattr(collect, "ARCHIVE", tmp_path / "no-archive")
+    (tmp_path / "empty-archive").mkdir()
+    monkeypatch.setattr(collect, "ARCHIVE", tmp_path / "empty-archive")
     monkeypatch.setattr(collect, "LIVE", live_root)
     out_root = tmp_path / "out"
     monkeypatch.setattr(

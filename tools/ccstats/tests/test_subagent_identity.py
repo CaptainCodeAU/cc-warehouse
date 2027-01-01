@@ -151,7 +151,8 @@ def test_prefix_stripped_exactly_once(tmp_path: Path, monkeypatch, stem: str) ->
     subs = _live_root(tmp_path) / "demo-project" / "parent-session-dir" / "subagents"
     subs.mkdir(parents=True, exist_ok=True)
     (subs / f"{stem}.jsonl").write_bytes(data)
-    monkeypatch.setattr(collect, "ARCHIVE", tmp_path / "no-archive")
+    (tmp_path / "empty-archive").mkdir()
+    monkeypatch.setattr(collect, "ARCHIVE", tmp_path / "empty-archive")
     monkeypatch.setattr(collect, "LIVE", _live_root(tmp_path))
     monkeypatch.setattr(sys, "argv", ["collect.py", "--out", str(tmp_path / "out"), "--quiet"])
     assert collect.main() == 0
