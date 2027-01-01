@@ -255,7 +255,7 @@ def test_an_archive_that_goes_away_half_way_stops_the_run(
 
     world.patch.setattr(collect, "from_list", then_gone)
     world.run(code=1)
-    assert "went away" in capsys.readouterr().err
+    assert "the last numbers stay" in capsys.readouterr().err
     assert world.rows() == before
 
 

@@ -176,7 +176,7 @@ def test_what_would_be_refused_never_leaves(world: World, args: list[str]) -> No
         ("other-host", "is not the server"),
         ("gate", "refused"),
         ("noise", "not a whole answer"),
-        ("old", "not a whole answer"),
+        ("old", "the same ccw as this machine"),
         ("nothing", "not a whole answer"),
         ("cut", "not a whole answer"),
         ("cut-end", "not a whole answer"),

@@ -29,7 +29,10 @@ AWAY = "the server did not answer"
 SHUT_OUT = "the server did not let this machine in"
 OTHER_HOST = "the machine that answered is not the server this one knows"
 TURNED_AWAY = "the server refused to take a question; try again in a minute"
-NOT_WHOLE = "what came back is not a whole answer; try again"
+NOT_WHOLE = (
+    "what came back is not a whole answer; try again, and if it stays, check that the"
+    " server has the same ccw as this machine"
+)
 TOO_LONG = "the answer is too long; ask for less"
 TOO_LATE = "the server took too long; try again, or ask for less"
 NO_PROGRAM = "ssh could not be started"
