@@ -22,6 +22,8 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.18 - 2027-01-01
+
 Drawing the HTML pages takes less memory and time: sweeping the largest session measured (592 MB) peaks at 2.0 GB, was 2.6 GB, and takes 53 seconds, was 71. The pages are the same, so nothing is redrawn.
 
 `ccw intake` no longer holds a session whole in memory when it grew after its list was made (#13645).
