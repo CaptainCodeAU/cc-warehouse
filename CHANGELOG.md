@@ -28,6 +28,8 @@ A machine can stop keeping an archive and only send (`send_only = true`, off by 
 
 `ccw health` is new: is the server's archive being kept? On the server it looks at the archive's marker and its last sweep.
 
+`ccw list` is new, for the machine that keeps the archive: it writes one file, `_session-files.json`, at the top of the archive, naming every session file with its size and time. With `send_only`, the statistics counter (`tools/ccstats`) reads the server's archive, and finds its files in that list instead of looking into every folder over the network. On one real day that took 1 min 55 s, was 52 min, with the same numbers. A list that is missing, damaged, over 36 hours old or of another archive is not used: the counter looks into every folder, and says why.
+
 `ccw search` is much faster when it shows many results: on a made-up index of 344,438 messages, 200 results took 6.7 seconds and now take 0.1, with the same results in the same order.
 
 An option typed as `--name=value` counts everywhere. `ccw search --limit=5`, `--machine=x` and `--project=x` were ignored without a word.

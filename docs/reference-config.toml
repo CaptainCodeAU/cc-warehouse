@@ -224,6 +224,8 @@
 # lately. Leave `archive_root` as it is: taking this line out is the way back. It must stand
 # above every [table]. It needs a [send] table that works, or it is refused and this machine
 # goes on archiving, and an [ask] table, or `ccw doctor` FAILs. Default: false.
+# The statistics page (tools/ccstats) then reads the server's archive at [ask].view, by the
+# list of files that `ccw list` leaves there.
 # send_only = true
 
 # Ask one server (#11540). With this table `ccw status` and `ccw search` are answered by
