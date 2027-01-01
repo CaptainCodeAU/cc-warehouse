@@ -8,7 +8,7 @@ below was verified directly (read the plist, read the script, ran `launchctl lis
 
 ## Scheduled jobs (launchd)
 
-Six jobs, all under `~/Library/LaunchAgents/`, all currently loaded
+Eight jobs, all under `~/Library/LaunchAgents/`, all currently loaded
 (`launchctl list | grep captaincode`). Another entry there,
 `com.captaincodeau.hermes-o-backup-pull`, is unrelated to this project.
 
@@ -32,6 +32,8 @@ names each job's log as its `stdout path`.
 | `com.captaincodeau.ccw-repair` | daily 15:30 (was 12:45 until 2026-09-29, ticket 44) | `ccw repair --quiet` | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-repair.log` |
 | `com.captaincodeau.ccw-archive` | weekly, Sunday 05:00 (was 03:00 until 2026-09-30, moved clear of the 02:00 sweep) | `ccw archive --to /Volumes/mac/cc-warehouse-archive --marked` (`--marked` since 2026-12-25, #11481). The full check (`--verify`) ran here from 2026-11-28 to 2026-12-27; since 2026-12-28 a server does it each Monday 09:30 from a read-only snapshot of the same archive (#11540), and a watch on the server alerts when it fails or is missed | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-archive.log` |
 | `com.captaincodeau.ccw-catalog-copy` | daily 01:30 (since 2026-11-28, Gavin's cc-warehouse Q3: A) | `sqlite3 .backup` of `~/cc-warehouse-data/catalog.sqlite` into `~/Library/Caches/cc-warehouse/catalog-copy.sqlite` (overwritten each night), `PRAGMA integrity_check`, copy to `<archive>/_catalog-backup.sqlite.tmp`, sha256 compared, then renamed to `_catalog-backup.sqlite`, all three in ccw's own Python (since 2026-11-29: under launchd macOS refuses `/bin/cp` and `touch` on the share, which failed the first scheduled run); refuses without `_archive-root.json`. Any failure logs one line and adds a bug record in cc-warehouse, so the next session sees it. Keeps the path aliases that `ccw reindex` cannot rebuild inside the share's host backup (#8531). 24 s on 2026-11-28 | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-catalog-copy.log` |
+| `com.captaincodeau.ccw-send` | when a sweep ends (`WatchPaths` on `~/cc-warehouse-data/heartbeat.json`), and daily 09:05 (since 2027-01-01, #11540) | `ccw send`: sends what is new to the server and asks for its receipt; a day counts toward the move only with a whole send that began after the sweep ended, and 09:05 serves a sweep that ends inside the 05:00 to 09:00 quiet time | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-send.log` |
+| `com.captaincodeau.ccw-send-all` | weekly, Wednesday 22:30 (since 2027-01-01, #11540) | `ccw send --all`: reads and lists every file, not only new ones; 54 min on 2026-12-31 | `~/CODE/CaptainCodeAU/cc-warehouse-isolinear/launch-agents/logs/ccw-send-all.log` |
 | `com.captaincodeau.ccstats-dashboard` | daily 13:00 | `.venv/bin/python3 tools/ccstats/refresh.py --quiet` | `~/.claude/logs/ccstats-dashboard.log` |
 
 Notes:
@@ -186,8 +188,8 @@ With a `[send]` table in config.toml, the capture hook starts `ccw send --after-
 detached child, which copies what is new to the server's drop folder. The capture never waits
 for it, and nothing goes between 05:00 and 09:00. It sends nothing until one `ccw send --all`
 has had a yes; here that was the first full send, 2026-12-31 18:11 (86,489 files). `ccw doctor`
-has a `send` line for it. No scheduled job sends yet: the daily and the weekly send are not
-switched on.
+has a `send` line for it. Since 2027-01-01 two scheduled jobs send too, one when the sweep
+ends and one weekly: see the table above.
 
 ### Picking up a change to the plugin's hooks
 
