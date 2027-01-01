@@ -409,6 +409,17 @@ def test_one_planted_difference_of_each_kind_among_hundreds(pair: Pair) -> None:
     for number, name in ((7, "env@v1"), (8, "abc@v1"), (9, "abc@v1")):
         pair.write(pair.mac, f"{folders[number]}/file-history/{name}", b"code")
     place(pair.mac, 400, data(400))
+    pair.write(pair.mac, f"{folders[13]}/custom-title.json", b'{"customTitle": "old"}')
+    title = b'{"customTitle": "new"}'
+    pair.write(pair.server, f"{folders[13]}/custom-title.json", title)
+    made, used = "2026-01-10T01:00:00.000Z", "2026-01-10T04:00:00.000Z"
+    draft = {"sessionId": uuid(14), "createdAt": made, "precomputedAtUuid": "u-14"}
+    boundary = {"type": "system", "subtype": "compact_boundary", "timestamp": used}
+    for root in (pair.mac, pair.server):
+        point = {**boundary, "subtype": "local_command", "uuid": "u-14"}
+        rows = [{**row, "sessionId": uuid(14)} for row in (point, boundary)]
+        place(root, 14, data(14) + b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+    pair.write(pair.mac, f"{folders[14]}/precompact.json", json.dumps(draft).encode())
     # None of the kinds: a planted session, a lost side file, two that went apart.
     planted = place(pair.server, 500, data(500))
     pair.write(pair.mac, f"{folders[10]}/todos/{uuid(10)}-agent-x.json", b"[]")
@@ -422,6 +433,7 @@ def test_one_planted_difference_of_each_kind_among_hundreds(pair: Pair) -> None:
             f"{project}/{uuid(9)}.jsonl.zst": b"packed",
             f"{project}/{uuid(12)}.jsonl": data(12),
             f"{project}/{uuid(12)}.jsonl.zst": b"stands for the same",
+            f"{project}/{uuid(13)}/custom-title.json": title,
         }
     )
     night = pair.night(unpack=lambda path: data(12), other_homes=(uuid(400),))
