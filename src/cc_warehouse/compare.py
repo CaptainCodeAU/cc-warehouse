@@ -27,7 +27,17 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from cc_warehouse import archive, build, external, intake, parallel, send, sidecars, store
+from cc_warehouse import (
+    archive,
+    build,
+    external,
+    intake,
+    parallel,
+    send,
+    session_list,
+    sidecars,
+    store,
+)
 from cc_warehouse.owner_lines import is_owner_line
 from cc_warehouse.parser import parse_session
 
@@ -119,7 +129,9 @@ _MANIFEST = "manifest.json"
 _PAGES: frozenset[str] = frozenset(archive.GENERATED_NAMES) - {_MANIFEST}
 _SNAPSHOTS = f"{archive.NOT_SESSIONS_LABEL}/{archive.HISTORY_SNAPSHOTS_DIR}/"
 _MARKERS = f"{archive.NOT_SESSIONS_LABEL}/{archive.DIRTY_DIR}/"
-_NOTE_FILES = frozenset({archive.HEARTBEAT_REMOTE, CATALOG_COPY, f"{CATALOG_COPY}.tmp"})
+_NOTE_FILES = frozenset(
+    {archive.HEARTBEAT_REMOTE, session_list.FILE, CATALOG_COPY, f"{CATALOG_COPY}.tmp"}
+)
 # Files with one name that are written over, so the later sweep has the later one.
 _REWRITTEN = frozenset(
     {

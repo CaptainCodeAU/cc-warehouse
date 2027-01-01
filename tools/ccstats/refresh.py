@@ -104,6 +104,10 @@ PAGE_NAME = "claude-code-dashboard-live.html"
 REVIEW_MAX_LINES = 5
 # `review.py --new`: "<n> since / <n> all   <project>", or a pattern gone stale.
 REVIEW_ROW = re.compile(r"\s*(\d+) since /\s*(\d+) all\s+(.+)")
+# What `collect.py` says, even under `--quiet`, when the archive's nightly list let it
+# down. The box must say it: the numbers are right, so a dead list only looks slow.
+WALKED = "note: walked the archive, its list was not used: "
+GONE = re.compile(r"note: (\d+) listed file\(s\) are gone and were not counted: .*")
 DATA_NAME = "dashboard-data.json"
 FACTS_NAME = "stats-facts.json"
 OSASCRIPT = "/usr/bin/osascript"
@@ -205,6 +209,22 @@ def _review_lines(review_stdout: str) -> list[str]:
         lines += ["", f"Filters that need a look: {len(others)}", *others[:REVIEW_MAX_LINES]]
     if lines:
         lines.append("The whole list: review.py --new, in the same folder as the script.")
+    return lines
+
+
+def _list_lines(collect_stdout: str) -> list[str]:
+    """What the box says about the archive's list of files; nothing on a good day."""
+    lines: list[str] = []
+    for line in collect_stdout.splitlines():
+        if line.startswith(WALKED):
+            lines += [
+                "",
+                "Slow today: the server's list of files could not be used,"
+                " so this looked into every folder.",
+                f"Why: {line.removeprefix(WALKED)}",
+            ]
+        elif gone := GONE.fullmatch(line):
+            lines += ["", f"Not counted: {gone[1]} session file(s) on the list that are gone."]
     return lines
 
 
@@ -331,12 +351,14 @@ def main(argv: list[str]) -> int:
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     log: list[str] = [f"ccstats refresh {stamp}"]
     scan_failed = False
+    collect_stdout = ""
 
     if skip_collect:
         log.append("  --skip-collect: reusing the existing sessions.sqlite")
     else:
         log.append("collect")
-        if not _run("collect.py", ["--quiet"], log)[0]:
+        scanned, collect_stdout = _run("collect.py", ["--quiet"], log)
+        if not scanned:
             log.append("  scan failed; building the page from the existing database anyway")
             scan_failed = True
 
@@ -411,6 +433,7 @@ def main(argv: list[str]) -> int:
             # byte-identical to "nothing to review" - and silence is exactly
             # what this feature declares to MEAN "nothing to review".
             lines += ["", "review.py failed; the unreviewed-project check did not run."]
+        lines += _list_lines(collect_stdout)
         lines += _review_lines(unreviewed)
         shown = notify(title, "\n".join(lines), page, log)
 

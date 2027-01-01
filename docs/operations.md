@@ -212,6 +212,19 @@ server's archive is the one that counts. What changes on this machine:
   limit matters: `ccw-send` starts when that file changes, so a write after each yes would
   start it for ever. It no longer means that a sweep ended here.
 
+- **The statistics page** (`ccstats-dashboard`) reads the server's archive at `[ask].view`. Not
+  mounted: the run fails, the page keeps its last numbers and the box says STALE. It finds the
+  files in `_session-files.json`, below.
+
+**The list of session files, on the server.** `ccw list` writes `_session-files.json` beside
+`_heartbeat.json`: each session file's path, size and time. Run it in the sweep's unit after a
+sweep that ended well, and ignore its exit code: 0 written, 1 not written (the last list
+stays), 2 no proven archive. It takes no lock. A list over 36 hours old is not used; the counter
+then looks into every folder, which takes about an hour, and the box says so and why. The first
+run after the switch reads again each file the server wrote itself, since its time differs from
+this machine's copy: 192 files, 0.75 GB, on 2027-01-01, and about as many more for each night
+until the switch.
+
 **The way back:** take out `send_only` and the `[ask]` table, run `ccw sweep`, then `ccw doctor`.
 Doctor FAILs `overdue` until that sweep has run, and is right to. A session packed since the
 switch cannot be read by a sweep here, so leave packing off while the way back may be needed.

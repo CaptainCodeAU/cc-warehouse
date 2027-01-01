@@ -527,6 +527,30 @@ def test_a_clean_run_names_no_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "STALE" not in shown
 
 
+def test_the_box_says_when_the_counter_had_to_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The numbers are right, so without this a dead list only looks like a slow job."""
+    said = f"{refresh.WALKED}the list is 40 h old\n"
+    calls = install(monkeypatch, {"collect.py": FakeProc(0, stdout=said)})
+    assert refresh.main(["--quiet"]) == 0
+    text = dialog(calls)
+    assert "looked into every folder" in text and "the list is 40 h old" in text
+    assert "rebuilt" in text
+
+
+def test_the_box_says_how_many_listed_files_are_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    said = "note: 2 listed file(s) are gone and were not counted: /a, /b\n"
+    calls = install(monkeypatch, {"collect.py": FakeProc(0, stdout=said)})
+    assert refresh.main(["--quiet"]) == 0
+    assert "Not counted: 2 session file(s)" in dialog(calls)
+
+
+def test_the_box_says_nothing_of_the_list_on_a_good_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = install(monkeypatch)
+    refresh.main(["--quiet"])
+    text = dialog(calls)
+    assert "list" not in text and "Slow" not in text
+
+
 def test_the_dialog_names_the_data_files(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = install(
         monkeypatch,

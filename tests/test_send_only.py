@@ -195,6 +195,7 @@ JOBS = [
     ["sweep", "--ended", "--quiet"],
     ["repair", "--quiet"],
     ["archive", "--to", "OLD", "--marked"],
+    ["list"],
 ]
 REFUSED = [
     ["build"],

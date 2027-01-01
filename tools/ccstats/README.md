@@ -322,7 +322,17 @@ before.
   corrupted, and the next run just falls back to a full, correct scan. A price
   update or a timezone change invalidates it automatically (both are baked
   into every cached row). A `--limit` smoke-test run reads it but never
-  overwrites it, since it only ever sees a slice of the corpus.
+  overwrites it, since it only ever sees a slice of the corpus. An archive
+  file is known by its path BELOW the archive, so the cache is kept when the
+  same archive is seen in another place.
+- On a machine that only sends (`send_only` in ccw's config) the archive is
+  the server's, at `[ask].view`, and its files come from the list `ccw list`
+  writes there each night, not from a look into every folder. `collect-report.json`
+  says which (`archive_found_by`), when and where the list was made, why a
+  list was not used (`list_not_used`), and which listed files are gone and
+  were not counted (`listed_files_gone`). A listed file that must be read is
+  looked at first, so one that grew is read whole. `--no-list` walks all the
+  same; `--list FILE` uses that list, for a trial, and stops if it cannot.
 - Never touches `~/.claude`, the archive, or the warehouse.
 - The output folder holds real absolute paths, project names and a prompt
   preview per session. **It must never be committed.** It sits outside the repo

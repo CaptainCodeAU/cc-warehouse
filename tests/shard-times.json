@@ -112,6 +112,7 @@
   "test_send_only_doctor.py": 17.3,
   "test_send_remote.py": 68.1,
   "test_send_telling.py": 20.0,
+  "test_session_list.py": 0.8,
   "test_share.py": 1.7,
   "test_share_archive_layout.py": 2.8,
   "test_share_regressions.py": 4.3,

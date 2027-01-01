@@ -13,6 +13,13 @@ Flags: --limit N    scan only N transcripts (smoke test)
        --quiet      suppress per-stage progress
        --out DIR    write here instead of the default (or set CCSTATS_OUT)
        --no-cache   ignore the scan cache and rescan every transcript
+       --list FILE  find the archive's files in this list, not by walking (a trial)
+       --no-list    walk the archive even where the list would be used
+
+On a machine that only sends (`send_only` in ccw's config) the archive is the
+server's, seen over the network, and its files are found in the list `ccw list`
+leaves there each night. A list that is missing, damaged, old or of another archive
+is not used: the archive is walked as everywhere else, and the run says why.
 
 Most transcripts never change once a session ends, so a full run re-reads and
 re-parses ~25k files it already scanned last time. `scan-cache.sqlite` (beside
@@ -53,13 +60,17 @@ from common import (  # noqa: E402
     DAY_SECONDS,
     HOME,
     LIVE,
+    SEND_ONLY,
     BadOut,
     Out,
     cost_note,
     publish_text,
     resolve_out,
+    view_away,
 )
 from common import IDLE_GAP_SECONDS as _IDLE_GAP  # noqa: E402
+
+from cc_warehouse import archive, session_list  # noqa: E402
 
 # ---------------------------------------------------------------- locations
 
@@ -903,18 +914,26 @@ def scan_transcript(
 
 
 class Source:
-    """One transcript to scan, with where it came from."""
+    """One transcript to scan, with where it came from. `listed` is its size and time
+    when a list gave them; None means the file itself is asked."""
 
-    __slots__ = ("path", "tree", "container", "is_subagent", "parent")
+    __slots__ = ("path", "tree", "container", "is_subagent", "parent", "listed")
 
     def __init__(
-        self, path: Path, tree: str, container: str, is_subagent: bool, parent: str | None
+        self,
+        path: Path,
+        tree: str,
+        container: str,
+        is_subagent: bool,
+        parent: str | None,
+        listed: tuple[int, int] | None = None,
     ) -> None:
         self.path = path
         self.tree = tree
         self.container = container
         self.is_subagent = is_subagent
         self.parent = parent
+        self.listed = listed
 
 
 def discover_archive() -> list[Source]:
@@ -936,6 +955,66 @@ def discover_archive() -> list[Source]:
                 for agent in sorted(subs.rglob("*.jsonl")):
                     found.append(Source(agent, "archive", label.name, True, parent_uuid))
     return found
+
+
+def from_list(rows: list[session_list.Entry]) -> list[Source]:
+    """What `discover_archive` finds, from the archive's own list."""
+    found: list[Source] = []
+    for row in rows:
+        label, folder, *rest = row.path.split("/")
+        agent = len(rest) > 1
+        parent = folder.split("_", 1)[-1] if agent and "_" in folder else None
+        found.append(
+            Source(ARCHIVE / row.path, "archive", label, agent, parent, (row.size, row.mtime_ns))
+        )
+    return found
+
+
+class CannotCount(Exception):
+    """This run must stop before it publishes anything, and why."""
+
+    def __init__(self, said: str, code: int = 1) -> None:
+        super().__init__(said)
+        self.code = code
+
+
+@dataclass
+class Found:
+    """The archive's transcripts, and how they were found."""
+
+    sources: list[Source]
+    by: str = "walk"
+    list_at: str | None = None
+    list_root: str | None = None
+    not_used: str | None = None
+
+
+def find_archive(argv: list[str]) -> Found:
+    """The archive's transcripts: from its list on a machine that only sends, or from
+    `--list FILE`; else by walking. Raises `CannotCount`."""
+    named = "--list" in argv
+    if named and "--no-list" in argv:
+        raise CannotCount("--list and --no-list cannot go together", 2)
+    place: Path | None = None
+    if named:
+        rest = argv[argv.index("--list") + 1 :]
+        if not rest or rest[0].startswith("-"):
+            raise CannotCount("--list needs a file", 2)
+        place = Path(rest[0]).expanduser()
+    if SEND_ONLY and (why := view_away()) is not None:
+        raise CannotCount(f"{why}; nothing was counted, the last numbers stay")
+    if "--no-list" in argv or not (named or SEND_ONLY):
+        return Found(discover_archive())
+    try:
+        listing = session_list.read(ARCHIVE, datetime.now(UTC), place)
+    except session_list.Unusable as exc:
+        if named:
+            # Asked for by hand: an hour of walking is not what was asked for.
+            raise CannotCount(str(exc), 2) from exc
+        return Found(discover_archive(), not_used=str(exc))
+    return Found(
+        from_list(listing.entries), "list", listing.at.isoformat(), listing.root
+    )
 
 
 def discover_live() -> list[Source]:
@@ -1307,10 +1386,15 @@ def _open_cache_ro(path: Path) -> sqlite3.Connection | None:
 
 
 def _cache_lookup(
-    cache_ro: sqlite3.Connection | None, key: str, path: Path, size: int, mtime_ns: int
+    cache_ro: sqlite3.Connection | None, key: str, src: Source, size: int, mtime_ns: int
 ) -> Scan | None:
     """The cached `Scan` for `key` if the cache still describes this exact
     file (same path, size and mtime), else None.
+
+    An archive file is the same one when its path BELOW the archive is the same: the
+    archive can be seen in another place, as it is when the server takes over, and
+    some 50,000 unchanged files must not be read again for that. Its time is compared
+    in steps of 100 ns, all that a network drive shows of the time on the disk.
 
     Measured, not assumed: reusing the row's own raw JSON text on a hit
     (skipping the decode-then-re-encode when writing the new cache) was tried
@@ -1330,17 +1414,59 @@ def _cache_lookup(
     if row is None:
         return None
     src_path, cached_size, cached_mtime, session_json, turns_json, tools_json, attrs_json = row
-    if src_path != str(path) or cached_size != size or cached_mtime != mtime_ns:
+    path = str(src.path)
+    if src.tree == "archive":
+        same = (
+            src_path == path or src_path.endswith(f"/{src.path.relative_to(ARCHIVE).as_posix()}")
+        ) and cached_mtime // 100 == mtime_ns // 100
+    else:
+        same = src_path == path and cached_mtime == mtime_ns
+    if not same or cached_size != size:
         return None
     try:
         out = Scan()
         out.session = json.loads(session_json)
+        out.session["source_path"] = path
         out.turns = [tuple(r) for r in json.loads(turns_json)]
         out.tools = [tuple(r) for r in json.loads(tools_json)]
         out.attrs = [tuple(r) for r in json.loads(attrs_json)]
     except (ValueError, TypeError):
         return None
     return out
+
+
+# One copy of a transcript: where it is, its size and its time.
+Copy = tuple[Source, int, int]
+
+
+def _beats(new: Copy, old: Copy) -> bool:
+    """Between two copies of one session the larger is the more complete one; of two
+    the same size, the archive's."""
+    return new[1] > old[1] or (new[1] == old[1] and new[0].tree == "archive")
+
+
+def _copy_to_read(copy: Copy, others: list[Copy]) -> Copy | None:
+    """`copy` as it is now, when a list named it and it is about to be read: it may have
+    grown or gone since the night. Gone, the best of `others` that is still there; None
+    when there is none. Raises `CannotCount` when the whole archive went away."""
+    left = list(others)
+    while True:
+        src = copy[0]
+        try:
+            stat = src.path.stat()
+            return src, stat.st_size, stat.st_mtime_ns
+        except OSError as exc:
+            if src.tree == "archive" and not (ARCHIVE / archive.ROOT_MARKER).is_file():
+                raise CannotCount(
+                    f"the archive at {ARCHIVE} went away; the last numbers stay"
+                ) from exc
+        if not left:
+            return None
+        copy = left[0]
+        for other in left[1:]:
+            if _beats(other, copy):
+                copy = other
+        left.remove(copy)
 
 
 def main() -> int:
@@ -1371,7 +1497,17 @@ def main() -> int:
     say(f"scanning\n  archive: {ARCHIVE}\n  live:    {LIVE}")
     say(f"  zone:    {_LOCAL_TZ_NAME}  <- {_LOCAL_TZ_SOURCE}")
 
-    sources = discover_archive() + discover_live()
+    try:
+        found = find_archive(argv)
+    except CannotCount as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return exc.code
+    if found.by == "list":
+        say(f"  the archive's files are from the list made {found.list_at} of {found.list_root}")
+    if found.not_used is not None:
+        # Said under --quiet too: the numbers are right, so only the hour would tell.
+        print(f"note: walked the archive, its list was not used: {found.not_used}", flush=True)
+    sources = found.sources + discover_live()
     say(f"found {len(sources):,} transcript files")
     if limit:
         sources = sources[:limit]
@@ -1384,14 +1520,20 @@ def main() -> int:
     # file is the more complete one, because a short capture is a byte prefix
     # of the long one. Deciding first means each session is parsed once and
     # nothing but the winner list is held in memory.
-    winners: dict[str, tuple[Source, int, int]] = {}
+    winners: dict[str, Copy] = {}
+    # The copies that lost, where a list was used: one of them stands in for a listed
+    # file that has gone since.
+    others: dict[str, list[Copy]] = {}
     superseded = 0
     for src in sources:
-        try:
-            stat = src.path.stat()
-        except OSError:
-            continue
-        size = stat.st_size
+        if src.listed is not None:
+            size, mtime_ns = src.listed
+        else:
+            try:
+                stat = src.path.stat()
+            except OSError:
+                continue
+            size, mtime_ns = stat.st_size, stat.st_mtime_ns
         if src.is_subagent:
             # The archive names a sub-agent transcript by its bare agent id
             # (`<id>.jsonl`); the live tree keeps Claude Code's own filename,
@@ -1410,12 +1552,15 @@ def main() -> int:
             key = src.path.stem
         prior = winners.get(key)
         if prior is None:
-            winners[key] = (src, size, stat.st_mtime_ns)
+            winners[key] = (src, size, mtime_ns)
             continue
         superseded += 1
-        prior_src, prior_size, _prior_mtime = prior
-        if size > prior_size or (size == prior_size and src.tree == "archive"):
-            winners[key] = (src, size, stat.st_mtime_ns)
+        copy = (src, size, mtime_ns)
+        wins = _beats(copy, prior)
+        if wins:
+            winners[key] = copy
+        if found.by == "list":
+            others.setdefault(key, []).append(prior if wins else copy)
 
     say(f"{len(winners):,} distinct sessions ({superseded:,} duplicate payloads collapsed)")
 
@@ -1539,8 +1684,21 @@ def main() -> int:
             cache_rows.clear()
             cache_conn.commit()
 
+    listed_gone: list[str] = []
     for key, (src, size, mtime_ns) in winners.items():
-        result = _cache_lookup(cache_ro, key, src.path, size, mtime_ns)
+        result = _cache_lookup(cache_ro, key, src, size, mtime_ns)
+        if result is None and src.listed is not None:
+            try:
+                copy = _copy_to_read((src, size, mtime_ns), others.get(key, []))
+            except CannotCount as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return exc.code
+            if copy is None:
+                listed_gone.append(str(src.path))
+                continue
+            if copy != (src, size, mtime_ns):
+                src, size, mtime_ns = copy
+                result = _cache_lookup(cache_ro, key, src, size, mtime_ns)
         if result is not None:
             cache_hits += 1
         else:
@@ -1575,6 +1733,12 @@ def main() -> int:
     if cache_ro is not None:
         cache_ro.close()
 
+    if listed_gone:
+        print(
+            f"note: {len(listed_gone)} listed file(s) are gone and were not counted:"
+            f" {', '.join(listed_gone[:3])}",
+            flush=True,
+        )
     say(f"parsed {scanned:,} sessions ({unreadable:,} unreadable,"
         f" {cache_hits:,} from cache, {cache_misses:,} rescanned)")
 
@@ -1664,6 +1828,11 @@ def main() -> int:
         "sessions_parsed": scanned,
         "duplicate_payloads_collapsed": superseded,
         "unreadable_files": unreadable,
+        "archive_found_by": found.by,
+        "list_made_at": found.list_at,
+        "list_made_from": found.list_root,
+        "list_not_used": found.not_used,
+        "listed_files_gone": listed_gone,
         "cache_hits": cache_hits,
         "cache_rescanned": cache_misses,
         "cache_written": cache_conn is not None,

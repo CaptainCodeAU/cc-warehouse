@@ -40,8 +40,13 @@ from pathlib import Path
 HOME = Path.home()
 
 
-def _warehouse_paths() -> tuple[Path, Path]:
-    """The data root and archive_root from ccw's own config, with NO fallback.
+def _warehouse_paths() -> tuple[Path, Path, Path, bool]:
+    """The data root, the archive to read, this machine's own `archive_root`, and
+    whether this machine only sends; from ccw's own config, with NO fallback.
+
+    On a machine that only sends (#11540) its own archive has stopped, so the one to
+    read is the server's, through `[ask].view`. Whether that view is there is asked
+    by `view_away`, when counting: the page is drawn without the archive.
 
     Ticket 44 moved the archive onto a network share and left the old local
     tree frozen, so a hard-coded HOME fallback would silently read that frozen
@@ -57,10 +62,26 @@ def _warehouse_paths() -> tuple[Path, Path]:
         raise SystemExit(
             "ccstats: ccw's config sets no archive_root (or could not be read); run `ccw doctor`"
         )
-    return config.root, config.archive_root
+    seen = config.ask_view if config.send_only else None
+    return config.root, seen or config.archive_root, config.archive_root, config.send_only
 
 
-DATA_ROOT, ARCHIVE = _warehouse_paths()
+def view_away() -> str | None:
+    """Why the server's archive cannot be read on a machine that only sends, or None."""
+    from cc_warehouse import afar, ask
+    from cc_warehouse.config import load_config
+
+    config = load_config()
+    if not config.send_only:
+        return None
+    try:
+        afar.view_folder(config)
+    except ask.Failed as exc:
+        return exc.said
+    return None
+
+
+DATA_ROOT, ARCHIVE, _OWN_ARCHIVE, SEND_ONLY = _warehouse_paths()
 LIVE = HOME / ".claude" / "projects"
 CATALOG = DATA_ROOT / "catalog.sqlite"
 
@@ -80,6 +101,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 _FENCED_ROOTS: tuple[tuple[str, Path], ...] = (
     ("~/.claude (never touched by anything, ever)", HOME / ".claude"),
     ("the archive", ARCHIVE),
+    ("this machine's own archive", _OWN_ARCHIVE),
     ("the warehouse data root", DATA_ROOT),
     ("this repository", REPO_ROOT),
 )

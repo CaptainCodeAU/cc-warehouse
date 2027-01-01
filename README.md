@@ -235,6 +235,7 @@ silently.
 | `ccw search` | find sessions by words, across every machine's archive (`--update`) |
 | `ccw answer` | on the server: answer one question another machine asked (see `[ask]`) |
 | `ccw send` | send what is new to one server and say if it holds it: yes, no or cannot tell (off until `[send]` is set; `--all`, `--dry-run`) |
+| `ccw list` | write the list of session files that the statistics page reads |
 | `ccw holds` | of `sha256 TAB path` lines on stdin, print those whose archived copy matches |
 | `ccw reindex` | rebuild the catalog from the archive tree alone |
 | `ccw project` | list / show / rename / move / merge projects |
