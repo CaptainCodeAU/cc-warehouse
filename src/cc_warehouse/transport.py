@@ -113,6 +113,25 @@ def pick(
     return can, left
 
 
+def ssh_options(target: SendTarget) -> list[str]:
+    """No ssh config is read: a shared connection named there would stay open. And no
+    agent: the key named here is the only one offered."""
+    options = [
+        "IdentitiesOnly=yes",
+        "IdentityAgent=none",
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "ConnectTimeout=20",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+    ]
+    if target.key_provider is not None:
+        options.append(f"SecurityKeyProvider={target.key_provider}")
+    port = [] if target.port is None else ["-p", str(target.port)]
+    named = [word for one in options for word in ("-o", one)]
+    return ["-F", "/dev/null", "-i", str(target.key), *port, *named]
+
+
 @dataclass(frozen=True)
 class Server:
     """The server's drop folder, as a `send.Drop`. `scratch` is a folder of our own,
@@ -122,23 +141,7 @@ class Server:
     scratch: Path
 
     def _ssh(self) -> list[str]:
-        """No ssh config is read: a shared connection named there would stay open. And
-        no agent: the key named here is the only one offered."""
-        target = self.target
-        options = [
-            "IdentitiesOnly=yes",
-            "IdentityAgent=none",
-            "BatchMode=yes",
-            "StrictHostKeyChecking=yes",
-            "ConnectTimeout=20",
-            "ServerAliveInterval=15",
-            "ServerAliveCountMax=4",
-        ]
-        if target.key_provider is not None:
-            options.append(f"SecurityKeyProvider={target.key_provider}")
-        port = [] if target.port is None else ["-p", str(target.port)]
-        named = [word for one in options for word in ("-o", one)]
-        return ["-F", "/dev/null", "-i", str(target.key), *port, *named]
+        return ssh_options(self.target)
 
     def receipt(self) -> bytes | None:
         """The server's last word on this machine's batches; None when it has none."""

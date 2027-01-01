@@ -1815,6 +1815,7 @@ def _archive_root_check(config: Config) -> tuple[bool, str]:
 # 2026-11-28, Network_Plan's every-machine design (close.md item 5): what the
 # two lines that cannot be checked say while the share is away.
 SHARE_AWAY_SKIPPED = "share away: not checked, the archive is not mounted"
+FOLDERS_UNSEEN = "not checked: the login that answers cannot see the session folders"
 HEARTBEAT_FILE = "heartbeat.json"
 _REFUSAL_PREFIX = "archive write refused"
 
@@ -1994,8 +1995,16 @@ def _share_away_check(config: Config, now: datetime | None = None) -> tuple[bool
     )
 
 
-def diagnose(config: Config, home: Path | None = None, source: Path | None = None) -> Report:
-    """Every check, in the order an operator would ask them."""
+def diagnose(
+    config: Config,
+    home: Path | None = None,
+    source: Path | None = None,
+    *,
+    folders: bool = True,
+) -> Report:
+    """Every check, in the order an operator would ask them. `folders` is False where the
+    session folders are out of sight (`ccw answer`, #11540): they are then left out and
+    said to be, never called missing."""
     where = home if home is not None else Path.home()
     walk_root = source if source is not None else where / ".claude" / "projects"
     checks: list[Check] = []
@@ -2105,11 +2114,12 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
     # would FAIL on every one; the `archive root` line owns the verdict.
     away = is_share_away(config)
     checked, problems, pending, first_problem, render_only = (
-        (0, 0, 0, None, False) if away else _desync_full(config)
+        (0, 0, 0, None, False) if away or not folders else _desync_full(config)
     )
     pending_suffix = f", {pending} pending render(s)" if pending else ""
-    if away:
-        desync_detail = SHARE_AWAY_SKIPPED
+    skipped = SHARE_AWAY_SKIPPED if away else FOLDERS_UNSEEN
+    if away or not folders:
+        desync_detail = skipped
     elif config.archive_root is None:
         desync_detail = "no archive configured"
     elif checked == 0:
@@ -2133,13 +2143,13 @@ def diagnose(config: Config, home: Path | None = None, source: Path | None = Non
     # head is never read by build and can be permanent (two data files that
     # once shared one bare `session` folder), so it is reported only.
     checked_uuidless, visible_missing, hidden_missing, example = (
-        (0, 0, 0, None) if away else _unreadable(config)
+        (0, 0, 0, None) if away or not folders else _unreadable(config)
     )
     hidden_note = (
         f"; {hidden_missing} hidden (never built, reported only)" if hidden_missing else ""
     )
-    if away:
-        unreadable_detail = SHARE_AWAY_SKIPPED
+    if away or not folders:
+        unreadable_detail = skipped
     elif visible_missing:
         unreadable_detail = (
             f"{visible_missing} visible session(s) not at their archive path, so ccw build"

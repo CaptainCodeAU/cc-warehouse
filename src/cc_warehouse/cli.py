@@ -9,6 +9,7 @@ owns the one write primitive (R2/R4 fences).
 """
 
 import contextlib
+import dataclasses
 import functools
 import json
 import os
@@ -25,7 +26,10 @@ from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cc_warehouse import (
+    afar,
+    answer,
     archive,
+    ask,
     build,
     capture,
     catalog,
@@ -35,6 +39,7 @@ from cc_warehouse import (
     holds,
     import_tree,
     intake,
+    menu,
     migrate,
     notify,
     parallel,
@@ -88,6 +93,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("reindex", "rebuild catalog.sqlite from the archive tree alone"),
     ("search", "find sessions by words, across every machine's archive (--update)"),
     ("send", "send new files to the server, and say if it holds them (--all, --dry-run)"),
+    ("answer", "on the server: answer one question another machine asked"),
     ("version", "print the ccw version"),
 )
 
@@ -132,7 +138,10 @@ def _bare() -> int:
     exists so bare never creates one) plus the usage help. Exit 0 (DESIGN 7)."""
     try:
         config = load_config()
-        if (config.root / "catalog.sqlite").exists():
+        if _asks(config):
+            print("This machine asks the server: type `ccw status` for its state.")
+            print()
+        elif (config.root / "catalog.sqlite").exists():
             print(status.status_text(config))
             print()
     except Exception:  # a status readout must never make bare ccw fail
@@ -1893,6 +1902,8 @@ def _out_under_warehouse(out: str) -> bool:
     guarded_roots = [config.root / "objects", config.root / "projections"]
     if config.archive_root is not None:
         guarded_roots.append(config.archive_root)
+    if config.ask_view is not None:
+        guarded_roots.append(config.ask_view)
     for guarded in guarded_roots:
         anchor = guarded.resolve()
         if target == anchor or anchor in target.parents:
@@ -1932,6 +1943,36 @@ def _render_adhoc(
     return 0
 
 
+def _open_from_afar(config: Config, session: str) -> int:
+    """`ccw render --session s:<key> --open` with `[ask]` (#11540): the server says which
+    session it is, the read-only view holds it, and the page is made here, in a new
+    folder whose path is printed. Nothing is written to an archive. Without `--open` the
+    verb rebuilds this machine's own files, as the capture hook's child needs."""
+    places = afar.find_or_say(config, "render", [session], {})
+    if isinstance(places, int):
+        return places
+    for key, why in places.absent:
+        short = key.removeprefix("s:")
+        if why is None:
+            print(f"Error: no stored session for s:{short}", file=sys.stderr)
+            return 1
+        print(f"nothing written: s:{short} {why}", file=sys.stderr)
+        return 0
+    try:
+        data = places.read(places.sessions[0])
+    except OSError as exc:
+        print(f"Error: the session could not be read: {exc}", file=sys.stderr)
+        return 1
+    directory = Path(tempfile.mkdtemp(prefix="ccw-page-"))
+    build.write_projection(directory, data, build.render_options(config), force=False)
+    print(str(directory))
+    try:
+        notify.open_page(str(directory / "conversation.html"))
+    except Exception:
+        pass
+    return 0
+
+
 def _run_render(args: Sequence[str]) -> int:
     """`ccw render`: dispatch the --session (catalog) and ad-hoc (path) forms."""
     rest = args[1:]
@@ -1941,6 +1982,10 @@ def _run_render(args: Sequence[str]) -> int:
         return 1
     session, out, source = _render_flags(rest)
     open_flag = "--open" in rest
+    if session is not None and open_flag:
+        config = _load(rest)
+        if _asks(config):
+            return _open_from_afar(config, session)
     if session is not None:
         return _render_session(session, rest, open_flag=open_flag)
     if source is not None:
@@ -2279,12 +2324,17 @@ def _run_import(args: Sequence[str]) -> int:
 
 
 def _run_status() -> int:
+    """`ccw status`: asked of the server when `[ask]` names one (#11540)."""
+    config = load_config()
+    return ask.show(config, "status") if _asks(config) else _status_here(config)
+
+
+def _status_here(config: Config) -> int:
     """`ccw status`: recent captures, counts, store size, last errors (DESIGN section 7).
 
     A pure read surface: it prints status.status_text, which reads the catalog only and
     opens no stored payload under objects/ (R6/F5). Always exits 0; this verb reports the
     warehouse, it does not judge it."""
-    config = load_config()
     print(status.status_text(config))
     return 0
 
@@ -2925,11 +2975,13 @@ def _write_repair_summary(
     return len(state), message
 
 def _flag_value(args: Sequence[str], name: str) -> str | None:
-    """The value following `--name`, or None. Exact equality, so `--to` never
-    shadows a longer flag that happens to start with it."""
+    """The value of `--name VALUE` or `--name=VALUE`, or None. The whole name, so `--to`
+    never shadows a longer flag that happens to start with it."""
     for i, arg in enumerate(args):
         if arg == f"--{name}" and i + 1 < len(args):
             return args[i + 1]
+        if arg.startswith(f"--{name}="):
+            return arg.partition("=")[2]
     return None
 
 
@@ -3360,112 +3412,139 @@ def _search_words(args: Sequence[str]) -> list[str]:
     return words
 
 
-def _run_search(args: Sequence[str]) -> int:
-    """`ccw search WORDS...` and `ccw search --update [--rebuild]` (#8549).
+def _asks(config: Config) -> bool:
+    """Whether the server answers for this machine. A wrong `[ask]` counts too: then the
+    verb stops, since what this machine holds may be old (#11540)."""
+    return config.ask is not None or config.ask_problem is not None
 
-    Read-only on every archive root by construction: the only file this verb
-    writes is `<warehouse>/search.sqlite`, the disposable index."""
-    config = _load(args)
-    if "--update" in args:
-        return _search_update(config, rebuild="--rebuild" in args)
-    if "--rebuild" in args:
-        print("Error: --rebuild goes with --update", file=sys.stderr)
+
+def _run_answer(args: Sequence[str]) -> int:
+    """`ccw answer` (#11540): one question on stdin, its answer on stdout. It takes no
+    argument at all, so nothing but the question can change what it does."""
+    if args:
+        print("Error: answer takes no argument; the question comes on stdin", file=sys.stderr)
         return 2
+    return answer.run(
+        {
+            "status": lambda _args: answer.Ran(_status_here(load_config())),
+            "health": lambda _args: answer.Ran(_health_here(load_config())),
+            "search": _answer_search,
+            "find": _answer_find,
+        }
+    )
+
+
+def _health_here(config: Config) -> int:
+    report = doctor.diagnose(config, folders=False)
+    print(doctor.report_text(report))
+    return 0 if report.ok else 1
+
+
+def _answer_search(args: Sequence[str]) -> answer.Ran:
+    asked = _search_query(args)
+    if isinstance(asked, str):
+        print(f"Error: {asked}", file=sys.stderr)
+        return answer.Ran(2)
+    try:
+        found = search.look(load_config(), dataclasses.replace(asked, mask=True))
+    except search.NoIndex as exc:
+        raise menu.Refused(
+            "the server has no search index yet; its nightly run makes one"
+        ) from exc
+    except search.Busy as exc:
+        raise menu.Refused(answer.BUSY_SAID, menu.BUSY) from exc
+    except search.SearchError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return answer.Ran(2)
+    return answer.Ran(0, found.as_row())
+
+
+def _answer_find(args: Sequence[str]) -> answer.Ran:
+    window, problem = _window_flags(args)
+    if problem is not None:
+        print(f"Error: {problem}", file=sys.stderr)
+        return answer.Ran(2)
+    keys = [] if window != (None, None) else list(args)
+    keep = functools.partial(in_window, window=window)
+    return answer.Ran(0, afar.rows(load_config(), keys, keep))
+
+
+def _search_query(args: Sequence[str]) -> search.Query | str:
+    """What was typed after `ccw search`, or what is wrong with it."""
     window, problem = _window_flags(args)
     if problem:
-        print(f"Error: {problem}", file=sys.stderr)
-        return 2
+        return problem
     limit_raw = _flag_value(args, "limit")
     try:
         limit = int(limit_raw) if limit_raw is not None else 20
     except ValueError:
         limit = 0
     if limit < 1:
-        print(f"Error: --limit {limit_raw!r} is not a whole number of at least 1", file=sys.stderr)
-        return 2
+        return f"--limit {limit_raw!r} is not a whole number of at least 1"
     words = _search_words(args)
     if not words:
-        print("Error: search needs WORDS (or --update to refresh the index)", file=sys.stderr)
-        return 2
-    query = search.Query(
+        return "search needs WORDS (or --update to refresh the index)"
+    return search.Query(
         words=tuple(words),
         raw_fts="--fts" in args,
+        messages="--messages" in args,
         machine=_flag_value(args, "machine"),
         project=_flag_value(args, "project"),
         include_hidden="--all" in args,
         limit=limit,
         keep=lambda first: in_window(first, window),
     )
-    try:
-        conn = search.open_index(config)
-    except search.SearchError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+
+
+def _run_search(args: Sequence[str]) -> int:
+    """`ccw search WORDS...` and `ccw search --update [--rebuild]` (#8549).
+
+    Read-only on every archive root by construction: the only file this verb
+    writes is `<warehouse>/search.sqlite`, the disposable index. With `[ask]` the
+    server answers for its own archive, and this index for the other machines'."""
+    config = _load(args)
+    if "--update" in args:
+        return _search_update(config, rebuild="--rebuild" in args)
+    if "--rebuild" in args:
+        print("Error: --rebuild goes with --update", file=sys.stderr)
         return 2
-    try:
-        if "--messages" in args:
-            message_hits, total = search.find_messages(conn, query)
-            for hit in message_hits:
-                hidden = " [hidden]" if hit.hidden else ""
-                print(
-                    f"{hit.machine}  {hit.label}  {hit.day or '?'}  s:{hit.key}{hidden}"
-                    f"  {hit.role}  {search.local_time(hit.ts)}"
-                )
-                print(f"    {_one_line(hit.snippet, 160)}")
-            noun = "message"
-        else:
-            session_hits, total = search.find_sessions(conn, query)
-            for hit in session_hits:
-                hidden = " [hidden]" if hit.hidden else ""
-                title = f"  {_one_line(hit.title)}" if hit.title else ""
-                print(
-                    f"{hit.machine}  {hit.label}  {hit.day or '?'}  s:{hit.key}{hidden}"
-                    f"  ({hit.matches} match{'es' if hit.matches != 1 else ''}){title}"
-                )
-                print(f"    {_one_line(hit.snippet, 160)}")
-            noun = "session"
-        shown = min(total, limit)
-        print(f"search: {shown} of {total} matching {noun}{'s' if total != 1 else ''} shown")
-        if query.project is not None:
-            labels = search.matching_labels(conn, query.project)
-            if len(labels) > 1:
-                print(f"search: --project matched {len(labels)} labels: {', '.join(labels)}")
-        for stale in search.stale_roots(conn, config):
-            print(f"search: note: {_stale_note(stale)}")
-    except search.SearchError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+    query = _search_query(args)
+    if isinstance(query, str):
+        print(f"Error: {query}", file=sys.stderr)
         return 2
-    finally:
-        conn.close()
-    return 0
+    if _asks(config):
+        code, found = ask.search_both(config, query, args)
+    else:
+        try:
+            code, found = 0, search.look(config, query)
+        except search.SearchError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+    if found is not None:
+        _print_found(found, query)
+    return code
 
 
-# Why a root's last update did not read it, in words, for the footer.
-_STALE_WHY = {
-    "sweep-running": "skipped while its sweep or build ran",
-    "not-reachable": "its archive was not reachable",
-    "never-updated": "no update has run since it was added",
-}
-
-
-def _stale_note(stale: search.StaleRoot) -> str:
-    """One plain footer line for a root the last update did not read
-    (wording asked for by cc-warehouse-main, 10 Dec 2026)."""
-    why = _STALE_WHY.get(stale.status, stale.status.replace("-", " "))
-    if not stale.last_ok:
-        return f"{stale.machine}: not indexed yet ({why})"
-    return (
-        f"{stale.machine}: hits date from {search.local_time(stale.last_ok)};"
-        f" at the last update, {why}"
-    )
-
-
-def _one_line(text: str, limit: int = 80) -> str:
-    flat = " ".join(text.split())
-    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
+def _print_found(found: search.Found, query: search.Query) -> None:
+    for row in found.rows:
+        print(f"{row.machine}  {row.text}")
+        print(f"    {row.snippet}")
+    noun = "message" if query.messages else "session"
+    plural = "s" if found.total != 1 else ""
+    print(f"search: {len(found.rows)} of {found.total} matching {noun}{plural} shown")
+    if found.left_out:
+        print(f"search: {found.left_out} more were left out: the answer would be too long")
+    if len(found.labels) > 1:
+        print(f"search: --project matched {len(found.labels)} labels: {', '.join(found.labels)}")
+    for machine, note in found.notes:
+        print(f"search: note: {machine}: {note}")
 
 
 def _search_update(config: Config, *, rebuild: bool) -> int:
     """`ccw search --update`: refresh the index, one summary line per root."""
+    if config.ask is not None and not config.search_roots:
+        print("search: nothing to update here: the server keeps the index")
+        return 0
     if not search.roots_of(config):
         print(
             "Error: nothing to search: set archive_root, or [search.roots.<machine>] tables"
@@ -3516,6 +3595,8 @@ def _search_update(config: Config, *, rebuild: bool) -> int:
         print(
             f"search: {machine}: no longer in [search.roots]; its {count} session(s) left the index"
         )
+    if config.ask_machine is not None:
+        print(f"search: {config.ask_machine}: left alone, the server indexes this one")
     print(f"search: index {report.index}")
     return 0 if report.ok else 1
 
@@ -3692,12 +3773,13 @@ def _run_share_exposed(
     sessions: list[str],
     out_path: Path,
     window: "share.WindowFilter | None" = None,
+    chosen: share.Chosen | None = None,
 ) -> int:
     """The `ccw share ... --EXPOSED` gate: render a scrubbed and an unscrubbed site
     to staging, print the byte-size + redaction comparison, and publish per the
     operator's typed choice. Nothing reaches --out until they confirm; a non-TTY
     aborts (DESIGN section 9 amendment, 2026-07-23)."""
-    comparison = share.prepare_comparison(config, tuple(sessions), window)
+    comparison = share.prepare_comparison(config, tuple(sessions), window, chosen)
     warn = sys.stderr
     print("!! --EXPOSED: this would publish UNSCRUBBED content. Nothing published yet.", file=warn)
     print("   Both versions rendered for comparison:", file=warn)
@@ -3726,6 +3808,17 @@ def _run_share_exposed(
     kept = "EXPOSED + SCRUBBED" if choice == "E" else "SCRUBBED only"
     print(f"share --EXPOSED: published {kept} -> {out_path}")
     return 0
+
+
+def _typed(args: Sequence[str], name: str) -> str | None:
+    """The last value typed for `--name`, in either spelling."""
+    found: str | None = None
+    for index, arg in enumerate(args):
+        if arg == f"--{name}" and index + 1 < len(args):
+            found = args[index + 1]
+        elif arg.startswith(f"--{name}="):
+            found = arg.partition("=")[2]
+    return found
 
 
 def _run_share(args: Sequence[str]) -> int:
@@ -3769,10 +3862,19 @@ def _run_share(args: Sequence[str]) -> int:
     if out_path.exists() and not out_path.is_dir():
         print(f"Error: --out {out_path} exists and is not a directory", file=sys.stderr)
         return 2
+    config = load_config()
+    chosen: share.Chosen | None = None
+    if _asks(config):
+        days = {name: value for name in ("since", "until") if (value := _typed(rest, name))}
+        places = afar.find_or_say(config, "share", sessions, days)
+        if isinstance(places, int):
+            return places
+        skipped = tuple(key for key, _why in places.absent)
+        chosen = share.Chosen(places.sessions, skipped, places.read)
     if exposed:
         # The unscrubbed-publish gate owns its own comparison + consent + writes.
         keep = functools.partial(in_window, window=window) if windowed else None
-        return _run_share_exposed(load_config(), sessions, out_path, keep)
+        return _run_share_exposed(config, sessions, out_path, keep, chosen)
     # Refuse to write into a populated dir we do not recognize as a prior share, so a
     # stray --out never overwrites unrelated files (F9-conservative; the export deletes
     # nothing, but it does overwrite its own filenames).
@@ -3787,7 +3889,6 @@ def _run_share(args: Sequence[str]) -> int:
             file=sys.stderr,
         )
         return 2
-    config = load_config()
     keep = functools.partial(in_window, window=window) if windowed else None
     report = share.share(
         config,
@@ -3796,6 +3897,7 @@ def _run_share(args: Sequence[str]) -> int:
         allow_findings=allow,
         window=keep,
         timezone=_flag_value(rest, "zone"),
+        chosen=chosen,
     )
     if report.findings and not allow:
         for finding in report.findings:
@@ -3973,6 +4075,10 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
             ("--after-session", "what a session's end starts: sends, and does not wait"),
             ("(exit code)", "0 yes (or counted), 1 no, 2 off or wrong use, 3 cannot tell: a no"),
         ),
+        False,
+    ),
+    "answer": (
+        (("(no options)", "reads one question on stdin, as JSON; writes NOTHING"),),
         False,
     ),
     "version": ((("(no options)", "print the ccw version"),), False),
@@ -4205,6 +4311,8 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_search(args[1:])
     if verb == "send":
         return _run_send(args[1:])
+    if verb == "answer":
+        return _run_answer(args[1:])
     # Unknown leading arg: a usage error, never a default-verb dispatch
     # (SPEC 2 DROP; test_unknown_verb_is_a_usage_error_not_a_dispatch).
     print(f"Error: unknown verb {verb!r}", file=sys.stderr)

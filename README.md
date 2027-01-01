@@ -232,6 +232,7 @@ silently.
 | `ccw repair` | re-render recent archive folders `doctor`'s desync check flags |
 | `ccw reconcile` | list sessions on record as permanently unrecoverable |
 | `ccw search` | find sessions by words, across every machine's archive (`--update`) |
+| `ccw answer` | on the server: answer one question another machine asked (see `[ask]`) |
 | `ccw send` | send what is new to one server and say if it holds it: yes, no or cannot tell (off until `[send]` is set; `--all`, `--dry-run`) |
 | `ccw holds` | of `sha256 TAB path` lines on stdin, print those whose archived copy matches |
 | `ccw reindex` | rebuild the catalog from the archive tree alone |
@@ -258,6 +259,10 @@ ccw search migration --project my-project --since 2026-01-01
 With no extra configuration it searches the archive set by the `archive_root` config key. To search
 the archives of several machines from one place, list each as a
 `[search.roots.<machine>]` table; `docs/reference-config.toml` shows the keys.
+
+When one server keeps the archive and its index, an `[ask]` table makes `ccw status`,
+`ccw search`, `ccw share` and `ccw render --session s:KEY --open` ask it. A search then
+shows its results and those of this machine's own index in one list.
 
 ## Sharing
 

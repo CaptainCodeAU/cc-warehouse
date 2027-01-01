@@ -22,6 +22,12 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+A machine can ask one server instead of keeping its own copy. With an `[ask]` table in config.toml, `ccw status` and `ccw search` are answered by the server, and `ccw share` and `ccw render --session s:KEY --open` read the session from a read-only view of its archive. `ccw search` still searches the other machines' archives on this one, and names a half that cannot answer. Off with no `[ask]` table. On the server, `ccw answer` takes one question from a fixed menu.
+
+`ccw search` is much faster when it shows many results: on a made-up index of 344,438 messages, 200 results took 6.7 seconds and now take 0.1, with the same results in the same order.
+
+An option typed as `--name=value` counts everywhere. `ccw search --limit=5`, `--machine=x` and `--project=x` were ignored without a word.
+
 ### 0.1.18 - 2027-01-01
 
 Drawing the HTML pages takes less memory and time: sweeping the largest session measured (592 MB) peaks at 2.0 GB, was 2.6 GB, and takes 53 seconds, was 71. The pages are the same, so nothing is redrawn.

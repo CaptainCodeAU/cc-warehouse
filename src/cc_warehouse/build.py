@@ -38,7 +38,7 @@ _MANIFEST = "manifest.json"
 
 
 @dataclass(frozen=True)
-class _Head:
+class Head:
     """One session to project: the latest version of its uuid, plus its label."""
 
     hash: str
@@ -459,7 +459,7 @@ def _session_uuid_of(conn: sqlite3.Connection, sha256: str) -> str | None:
 
 def _heads(
     conn: sqlite3.Connection, include_hidden: bool, config: Config
-) -> list[_Head]:
+) -> list[Head]:
     """The head session of every version chain, from the catalog alone (R6).
 
     A head is the row with the most recent stored payload in its session_uuid's chain
@@ -472,7 +472,7 @@ def _heads(
     )
     if not include_hidden:
         sql += " AND hidden = 0"
-    heads: list[_Head] = []
+    heads: list[Head] = []
     for row in cast(list[tuple[object, ...]], conn.execute(sql).fetchall()):
         hash_ = cast(str, row[0])
         short = cast(str, row[1])
@@ -481,7 +481,7 @@ def _heads(
         slug = cast("str | None", row[4])
         session_uuid = cast("str | None", row[5])
         heads.append(
-            _Head(
+            Head(
                 hash=hash_, short=short, label=label, first_ts=first_ts,
                 slug=slug, session_uuid=session_uuid,
             )
@@ -491,7 +491,7 @@ def _heads(
 
 def heads_for_window(
     conn: sqlite3.Connection, keep: Callable[[str | None], bool], config: Config
-) -> list[_Head]:
+) -> list[Head]:
     """Every current, visible head whose R12 first timestamp satisfies `keep`.
 
     Shares _heads' join and head predicate (R9), so a windowed `ccw share`
@@ -501,8 +501,8 @@ def heads_for_window(
     return [head for head in _heads(conn, False, config) if keep(head.first_ts)]
 
 
-def head_for_short(conn: sqlite3.Connection, short: str, config: Config) -> _Head | None:
-    """The _Head named by `short` when it is a current, visible head, else None.
+def head_for_short(conn: sqlite3.Connection, short: str, config: Config) -> Head | None:
+    """The Head named by `short` when it is a current, visible head, else None.
 
     Shares head_rank_cte's ranking (one owner, R9): a row whose payload is not the
     most recent stored one in its session_uuid's chain, or a hidden row, is not a head. `ccw
@@ -518,7 +518,7 @@ def head_for_short(conn: sqlite3.Connection, short: str, config: Config) -> _Hea
     row = cast("tuple[object, ...] | None", conn.execute(sql, (short,)).fetchone())
     if row is None:
         return None
-    return _Head(
+    return Head(
         hash=cast(str, row[0]),
         short=cast(str, row[1]),
         label=cast(str, row[2]),
@@ -528,7 +528,7 @@ def head_for_short(conn: sqlite3.Connection, short: str, config: Config) -> _Hea
     )
 
 
-def _read(config: Config, head: _Head) -> bytes:
+def _read(config: Config, head: Head) -> bytes:
     """This session's payload, through the ONE reader (R9, slice 19l).
 
     Lazy import: archive.py imports build.py, so the archive layer sits above
@@ -705,7 +705,7 @@ def why_not_head(conn: sqlite3.Connection, short: str, config: Config) -> str:
     return "is hidden (no summary and little work in it)" if hidden else "is not current"
 
 
-def _superseded_by(conn: sqlite3.Connection, head: _Head, config: Config) -> str | None:
+def _superseded_by(conn: sqlite3.Connection, head: Head, config: Config) -> str | None:
     """The hash that has replaced `head` as its session's head since the snapshot,
     or None when `head` is still current.
 
@@ -724,13 +724,13 @@ def _superseded_by(conn: sqlite3.Connection, head: _Head, config: Config) -> str
     return latest
 
 
-def _archive_dir_for(config: Config, head: _Head) -> Path | None:
+def _archive_dir_for(config: Config, head: Head) -> Path | None:
     """This head's archive folder, computed from catalog columns alone - no
     store or archive read (ticket 31). `None` when no archive is configured.
 
     SAFE BY CONSTRUCTION, same argument ticket 30 already relies on in
     `archive._migrate_locked`: this is the SAME `archive_dir` call
-    `_mirror`/`archive.read_payload` make from the same `_Head` columns (R9 -
+    `_mirror`/`archive.read_payload` make from the same `Head` columns (R9 -
     one naming function). If `first_ts` or `session_uuid` is ever missing or
     disagrees with the payload's own parse, the computed path simply is not
     the real folder - no manifest is found there, `folder_is_current` returns
@@ -750,7 +750,7 @@ def _archive_dir_for(config: Config, head: _Head) -> Path | None:
 
 
 def _head_is_current(
-    config: Config, head: _Head, projection: Path, options: render.RenderOptions
+    config: Config, head: Head, projection: Path, options: render.RenderOptions
 ) -> bool:
     """True only when EVERY tree this deployment actually keeps already
     reflects this exact head - so `build()` can skip reading its payload at
@@ -1013,7 +1013,7 @@ def _build_heads(
 def _settle_older_folders(
     config: Config,
     conn: sqlite3.Connection,
-    heads: list[_Head],
+    heads: list[Head],
     options: render.RenderOptions,
     guard: "archive.RootGuard | None",
 ) -> list[ItemOutcome]:
@@ -1042,12 +1042,12 @@ def _settle_older_folders(
     )
     outcomes: list[ItemOutcome] = []
     for row in rows:
-        older = _Head(*row)
+        older = Head(*row)
         folder = _archive_dir_for(config, older)
         if folder is None or folder in current:
             continue
 
-        def settle(older: _Head = older, folder: Path = folder) -> list[ItemOutcome]:
+        def settle(older: Head = older, folder: Path = folder) -> list[ItemOutcome]:
             try:
                 jsonl = archive.sole_jsonl(folder)
                 if jsonl is None:
@@ -1083,7 +1083,7 @@ class _GuardedHead:
         self,
         config: Config,
         conn: sqlite3.Connection,
-        head: _Head,
+        head: Head,
         directory: Path,
         check: "parallel.Read[bool]",
         options: render.RenderOptions,
@@ -1117,7 +1117,7 @@ class _GuardedHead:
 def _build_head(
     config: Config,
     conn: sqlite3.Connection,
-    head: _Head,
+    head: Head,
     directory: Path,
     current: "parallel.Read[bool]",
     options: render.RenderOptions,

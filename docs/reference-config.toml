@@ -218,6 +218,23 @@
 # When nothing is sent, unless you type `ccw send --all` (local time).
 # not_between = "05:00-09:00"
 
+# Ask one server (#11540). With this table `ccw status` and `ccw search` are answered by
+# the server, and `ccw share` and `ccw render --session s:KEY --open` ask it which session
+# you mean and read that session from `view`. With no [ask] table nothing is asked, and
+# every command works on this machine's own data. `to` and `key` are required; `to`,
+# `key`, `port` and `key_provider` are as in [send]. Use a key and a login apart from the
+# sending ones.
+# [ask]
+# to = "someone@server.example"
+# key = "~/.ssh/key-for-asking"
+# port = 22
+# key_provider = "/usr/lib/ssh-keychain.dylib"
+# Which [search.roots.<machine>] is the one the server answers for. Required when there
+# are any: the others are still searched, and updated, on this machine.
+# machine = "this-mac"
+# Where the server's archive is mounted on this machine, read-only.
+# view = "/Volumes/archive-view"
+
 # Per-project overrides. <id> is the STABLE registry id (see `ccw project show`),
 # never a label - a renamed project keeps the same id. Any [render]/[notify]/etc
 # table can be overridden per project this way; only the keys you name change,

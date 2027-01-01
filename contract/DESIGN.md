@@ -272,6 +272,7 @@ emit plus the hardening rules from SPEC section 7.
 | `ccw intake --at DIR` | on the server: take in each finished batch in DIR's `drop/`, and write the receipt the machine reads back. Counts on stdout, names only in the receipt; exit 0 when every listed file is held |
 | `ccw compare --mac DIR --server DIR --at DIR --state DIR` | on the server: compare the two archives after both sweeps, print the night's line and a `phone: ` line with counts only, and keep the count of clean nights in the state folder. Reads both archives, writes neither. Exit 0 for a clean night |
 | `ccw send [--all] [--dry-run] [--wait MINUTES]` | send this machine's Claude files to the one server and answer from its receipt (#11540, stage 2; section 15, 2026-12-26). Off until `[send]` names a server. Exit 0 yes, 1 no, 2 off or wrong use, 3 cannot tell. `--after-session` is what a session's end starts |
+| `ccw answer` | on the server: read one question on stdin, answer it in one JSON line on stdout; no argument, a fixed menu (`status`, `health`, `search`, `find`), writes nothing (#11540, stage 3; section 15, 2027-01-01). Exit 0 answered, 2 refused, 3 busy, 4 too late, 5 out of memory, 6 failed |
 | v1.1: `ccw search`; v1.2: `ccw mcp` | per BRAINSTORM cut (`ccw import` landed early, 2026-08-04, ticket 25.4: the data it rescues exists in one place and `~/.claude` is scheduled to go) |
 
 Errors print `Error: <msg>` to stderr, exit 1 (SPEC's CLI contract). No default-verb
@@ -3219,3 +3220,49 @@ the sender's own limits, so no honest batch meets them.
 the file says of its own size, names it, and goes on. The intake never opens one. Anything
 that later opens a packed file a machine sent goes through the same limit (`cli._unzstd`).
 Tests: `tests/test_intake_limits.py`.
+
+### 2027-01-01 - `[ask]`: a machine's commands ask the server, off until it is named
+
+Record: cc-warehouse #11540, stage 3. The login and the gate the question goes through belong
+to the machines' project.
+
+**Off is the default.** With no `[ask]` table every command works on this machine's own data,
+as before. A table that cannot be used stops the command: an answer from here would look right
+and be old. It is never a silent way back.
+
+**One word on the command line, `ask`.** The question is JSON on stdin, so no shell ever reads
+a word that was typed. The server runs `ccw answer`, which takes no argument and allows only
+what `menu.py` lists. Both machines check a question with the same function (`menu.read`), so
+what would be refused does not leave. A value that starts with `-` is refused: it could pose
+as another option, `--update` among them.
+
+**What crosses.** `status` and `health` as text; `search` as rows, at most 200, with secrets
+masked before each snippet is cut; `find`, which says which sessions these are and where they
+lie, and nothing they hold. An answer is at most 1.5 MB as it travels. Rows that do not fit
+are left out from the end and counted; text that does not fit is refused whole.
+
+**A share and a page are made on the machine that asks,** from a read-only view of the
+server's archive (`[ask].view`), so redaction knows the identity it has to hide and no
+conversation crosses that login. The bytes count only when they hash to what the server
+named, and only for a session that was asked for. `ccw render --session` without `--open`
+never asks: it is the capture hook's own child.
+
+**Search has two halves.** The server answers for its own archive; this machine's index
+answers for the other `[search.roots]`. `[ask].machine` says which root is the server's, and
+is required when there are roots, since a wrong guess loses a machine or shows it twice. A
+half that cannot answer is named, and the exit code is then 3. The ranks come from two
+indexes, so across the two the order is close and not exact. The old rows of the server's
+machine stay in this index, unshown, for the way back.
+
+**When it goes wrong** there is one plain line and no part of an answer. 2 is wrong use, 3 is
+no answer. The detail goes to this machine's `logs/capture.jsonl` as `ask-failed`, without the
+words of the question. The server logs nothing, and says no error's own text, which may repeat
+the question.
+
+**The server's login cannot see the session folders,** so `health` leaves out the two checks
+that read them and says so (`doctor.diagnose(folders=False)`); `ccw doctor` is unchanged.
+Neither database uses SQLite's WAL mode, so a login that cannot write can read both. Tests:
+`tests/test_ask_*.py`, where the login is shut out of every write.
+
+**Search reads the index a fixed number of times.** It ran the whole search again for each
+result shown. Tests: `tests/test_search_shown.py`.

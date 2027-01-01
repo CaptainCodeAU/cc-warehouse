@@ -77,7 +77,7 @@ class ShareReport:
 
 
 @dataclass(frozen=True)
-class _Resolved:
+class Resolved:
     """A session to share, reduced to catalog fields (no cross-module private type)."""
 
     short: str
@@ -86,6 +86,28 @@ class _Resolved:
     slug: str | None
     first_ts: str | None
     session_uuid: str | None = None
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """The sessions to share when this machine's own catalogue is not the one to ask
+    (#11540): which, which keys have none, and how to read one."""
+
+    sessions: tuple[Resolved, ...]
+    skipped: tuple[str, ...]
+    read: Callable[[Resolved], bytes]
+
+
+def _choose(
+    config: Config,
+    sessions: tuple[str, ...],
+    window: "WindowFilter | None",
+    chosen: Chosen | None,
+) -> Chosen:
+    if chosen is not None:
+        return chosen
+    resolved, skipped = _resolve(config, sessions, window)
+    return Chosen(tuple(resolved), tuple(skipped), lambda item: _read_payload(config, item))
 
 
 def _custom_patterns(config: Config) -> tuple[tuple[str, re.Pattern[str]], ...]:
@@ -136,7 +158,7 @@ def _builtin_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
     return tuple(patterns)
 
 
-def _read_payload(config: Config, item: "_Resolved") -> bytes:
+def _read_payload(config: Config, item: "Resolved") -> bytes:
     """This session's payload through the ONE reader (R9, slice 19l).
 
     Share reads the same bytes every other consumer does, so a shared bundle can
@@ -348,7 +370,7 @@ def _resolve(
     config: Config,
     sessions: tuple[str, ...],
     window: "WindowFilter | None" = None,
-) -> tuple[list[_Resolved], list[str]]:
+) -> tuple[list[Resolved], list[str]]:
     """Map each s:<short> key to a current, visible head; the rest are skipped (R10).
 
     A missing, superseded, or hidden short all resolve to no head and are named as
@@ -360,14 +382,14 @@ def _resolve(
     read the same catalog heads, so a window selects among exactly the sessions a
     build would project.
     """
-    resolved: list[_Resolved] = []
+    resolved: list[Resolved] = []
     skipped: list[str] = []
     conn = catalog.open_catalog(config.root)
     if window is not None:
         try:
             for head in build.heads_for_window(conn, window, config):
                 resolved.append(
-                    _Resolved(
+                    Resolved(
                         short=head.short,
                         hash=head.hash,
                         label=head.label,
@@ -387,7 +409,7 @@ def _resolve(
                 skipped.append(key)
                 continue
             resolved.append(
-                _Resolved(
+                Resolved(
                     short=head.short,
                     hash=head.hash,
                     label=head.label,
@@ -409,6 +431,7 @@ def share(
     allow_findings: bool = False,
     window: "WindowFilter | None" = None,
     timezone: str | None = None,
+    chosen: Chosen | None = None,
 ) -> ShareReport:
     """Build the sanitized share site for the given s:<short> keys, or for every
     head inside `window` when one is given; multi-session gets
@@ -417,16 +440,17 @@ def share(
     shared renderer, so nothing sensitive survives in the copy-as-markdown payloads.
     """
     patterns = _redaction_patterns(config)
-    resolved, skipped = _resolve(config, sessions, window)
+    chosen = _choose(config, sessions, window, chosen)
+    skipped = chosen.skipped
 
     # Phase 1: redact + scan every session in memory, writing nothing yet.
-    prepared: list[tuple[_Resolved, bytes]] = []
+    prepared: list[tuple[Resolved, bytes]] = []
     all_hits: list[RedactionHit] = []
     all_findings: list[RedactionHit] = []
     errored: list[str] = []
-    for item in resolved:
+    for item in chosen.sessions:
         try:
-            data = _read_payload(config, item)
+            data = chosen.read(item)
         except OSError:
             errored.append(f"s:{item.short}")  # store read failure is not a not-found
             continue
@@ -526,7 +550,7 @@ class SiteComparison:
 
 def _write_site_entry(
     out_root: Path,
-    item: _Resolved,
+    item: Resolved,
     payload: bytes,
     patterns: tuple[tuple[str, re.Pattern[str]], ...],
     index: list[tuple[str, str]],
@@ -562,13 +586,15 @@ def prepare_comparison(
     config: Config,
     sessions: tuple[str, ...],
     window: "WindowFilter | None" = None,
+    chosen: Chosen | None = None,
 ) -> SiteComparison:
     """Render BOTH a scrubbed and an exposed (UN-redacted) site into a private
     temp staging area so the --EXPOSED gate can compare them. The caller's real
     --out is untouched until commit_comparison; discard_comparison removes the
     staging area if the operator aborts."""
     patterns = _redaction_patterns(config)
-    resolved, skipped = _resolve(config, sessions, window)
+    chosen = _choose(config, sessions, window, chosen)
+    skipped = chosen.skipped
     staging_root = Path(tempfile.mkdtemp(prefix="ccw-exposed-"))
     scrubbed_dir = staging_root / "SCRUBBED"
     exposed_dir = staging_root / "EXPOSED"
@@ -580,9 +606,9 @@ def prepare_comparison(
     errored: list[str] = []
     scrub_index: list[tuple[str, str]] = []
     exposed_index: list[tuple[str, str]] = []
-    for item in resolved:
+    for item in chosen.sessions:
         try:
-            data = _read_payload(config, item)
+            data = chosen.read(item)
         except OSError:
             errored.append(f"s:{item.short}")
             continue

@@ -19,6 +19,7 @@ chrome keys html_width html_font html_turns details html_dates, the
 truncation cap tool_output_max_chars, and thinking_withheld (ticket 20, 2026-08-02);
 [share] redact_patterns; [relocate] roots; [import] inbox;
 [send] to key port key_provider not_between (#11540, 2026-12-26);
+[ask] to key port key_provider machine view (#11540, 2027-01-01);
 [[notify.webhook]] name url events template; [project.<id>.<table>] overrides.
 """
 
@@ -324,6 +325,14 @@ class Config:
     send: SendTarget | None = None
     # Why a `[send]` table that is there cannot be used; it is in config_errors too.
     send_problem: str | None = None
+    # The server that answers `ccw status` and `ccw search` (#11540, `[ask]`). None is
+    # off, the default: then this machine answers, as it always did.
+    ask: SendTarget | None = None
+    ask_problem: str | None = None
+    # Which of `[search.roots]` is the server's to search, when there are several.
+    ask_machine: str | None = None
+    # Where the read-only view of the server's archive is mounted, for share and pages.
+    ask_view: Path | None = None
     # A config file is there and could not be read: whether it had `[send]` is unknown.
     files_unread: bool = False
     # Config files that EXIST but could not be read or parsed, and key-shape problems.
@@ -688,9 +697,18 @@ def load_config(
     if archive_root is not None and (overlap := layout_problem(archive_root, root)):
         problems.append(overlap)
 
-    target, send_problem = _send_target(merged)
+    target, send_problem = _ssh_target(merged, "send", _SEND_KEYS)
     if send_problem is not None:
         problems.append(send_problem)
+    asked, ask_problem = _ssh_target(merged, "ask", _ASK_KEYS)
+    search_roots = _search_roots(merged, problems)
+    ask_machine: str | None = None
+    ask_view: Path | None = None
+    if asked is not None:
+        ask_machine, ask_view, ask_problem = _ask_places(merged, search_roots)
+        asked = asked if ask_problem is None else None
+    if ask_problem is not None:
+        problems.append(ask_problem)
 
     return Config(
         root=root,
@@ -771,45 +789,53 @@ def load_config(
         render_tool_output_max_chars=_cap(render, flag_map, problems),
         redact_patterns=redact_patterns,
         relocate_roots=relocate_roots,
-        search_roots=_search_roots(merged, problems),
+        search_roots=search_roots,
         send=target,
         send_problem=send_problem,
+        ask=asked,
+        ask_problem=ask_problem,
+        ask_machine=ask_machine,
+        ask_view=ask_view,
         files_unread=files_unread,
         config_errors=tuple(problems),
         inbox=Path(inbox_raw) if inbox_raw is not None else None,
     )
 
 
-_SEND_KEYS = frozenset({"to", "key", "port", "key_provider", "not_between"})
+_SSH_KEYS = frozenset({"to", "key", "port", "key_provider"})
+_SEND_KEYS = _SSH_KEYS | {"not_between"}
+_ASK_KEYS = _SSH_KEYS | {"machine", "view"}
 _SEND_TO = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?")
 
 
-def _send_target(merged: Mapping[str, object]) -> tuple[SendTarget | None, str | None]:
-    """`[send]`: no table is off. A table that cannot be used sends nothing and says
-    why, so a typo is never read as "off". rsync takes its ssh command as one line cut
+def _ssh_target(
+    merged: Mapping[str, object], name: str, keys: frozenset[str]
+) -> tuple[SendTarget | None, str | None]:
+    """`[send]` or `[ask]`: no table is off. A table that cannot be used does nothing and
+    says why, so a typo is never read as "off". rsync takes its ssh command as one line cut
     at the spaces, so no value may hold one."""
-    raw = merged.get("send")
+    raw = merged.get(name)
     if raw is None:
         return None, None
     if not isinstance(raw, dict):
-        return None, "[send] is not a table"
+        return None, f"[{name}] is not a table"
     table = cast(dict[str, object], raw)
-    unknown = sorted(set(table) - _SEND_KEYS)
+    unknown = sorted(set(table) - keys)
     if unknown:
-        return None, f"[send] has a key ccw does not know: {', '.join(unknown)}"
+        return None, f"[{name}] has a key ccw does not know: {', '.join(unknown)}"
     to, port, provider = table.get("to"), table.get("port"), table.get("key_provider")
     if not isinstance(to, str) or not _SEND_TO.fullmatch(to):
-        return None, "[send].to must name a server, as LOGIN@HOST"
+        return None, f"[{name}].to must name a server, as LOGIN@HOST"
     key_raw = table.get("key")
     key = Path(key_raw).expanduser() if isinstance(key_raw, str) and key_raw else None
     if key is None or not key.is_absolute() or len(str(key).split()) != 1:
-        return None, "[send].key must be the whole path of a key file, with no space in it"
+        return None, f"[{name}].key must be the whole path of a key file, with no space in it"
     if port is not None and (
         isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535
     ):
-        return None, "[send].port must be a port number"
+        return None, f"[{name}].port must be a port number"
     if provider is not None and (not isinstance(provider, str) or len(provider.split()) != 1):
-        return None, "[send].key_provider must be a path with no space in it"
+        return None, f"[{name}].key_provider must be a path with no space in it"
     window = None
     if (between := table.get("not_between")) is not None:
         try:
@@ -818,8 +844,29 @@ def _send_target(merged: Mapping[str, object]) -> tuple[SendTarget | None, str |
         except ValueError:
             window = None
         if window is None or window[0] == window[1] or window[0].tzinfo or window[1].tzinfo:
-            return None, '[send].not_between must be two times, as "05:00-09:00"'
+            return None, f'[{name}].not_between must be two times, as "05:00-09:00"'
     return SendTarget(to, key, port, provider, window), None
+
+
+def _ask_places(
+    merged: Mapping[str, object], roots: tuple[SearchRoot, ...]
+) -> tuple[str | None, Path | None, str | None]:
+    """`[ask].machine`, `[ask].view`, and what is wrong with them. With several search
+    roots the server's own must be named: a guess would lose a machine's sessions from
+    every search, or show them twice."""
+    table = _table(merged, "ask")
+    machine, view_raw = table.get("machine"), table.get("view")
+    names = [root.machine for root in roots]
+    if machine is not None and machine not in names:
+        return None, None, "[ask].machine must be the name of one of the [search.roots]"
+    if machine is None and names:
+        return None, None, (
+            "[ask].machine must say which of the [search.roots] the server answers for"
+        )
+    view = Path(view_raw).expanduser() if isinstance(view_raw, str) and view_raw else None
+    if view_raw is not None and (view is None or not view.is_absolute()):
+        return None, None, "[ask].view must be the whole path of a folder"
+    return cast("str | None", machine), view, None
 
 
 def _search_roots(merged: Mapping[str, object], problems: list[str]) -> tuple[SearchRoot, ...]:

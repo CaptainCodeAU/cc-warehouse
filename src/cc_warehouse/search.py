@@ -90,7 +90,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS msg USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );
 """
-_SCHEMA += _MSG_TABLE
 
 _FOLDER_DAY_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-")
 _SNIPPET = "snippet(msg, 0, '[', ']', '...', 14)"
@@ -98,6 +97,14 @@ _SNIPPET = "snippet(msg, 0, '[', ']', '...', 14)"
 
 class SearchError(Exception):
     """A search the operator asked for that cannot be run as asked (exit 2)."""
+
+
+class NoIndex(SearchError):
+    """Nothing has been indexed on this machine yet."""
+
+
+class Busy(SearchError):
+    """An update is writing the index."""
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +236,7 @@ def index_path(config: Config) -> Path:
 def _connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA busy_timeout = 5000")
-    conn.executescript(_SCHEMA)
+    conn.executescript(_SCHEMA + _MSG_TABLE)
     return conn
 
 
@@ -404,6 +411,10 @@ def update(
         configured = roots_of(config)
         report.dropped_machines = _drop_unconfigured(conn, {r.machine for r in configured})
         for root in configured:
+            if root.machine == config.ask_machine:
+                # The server indexes this one now. Its old rows are left as they are, and
+                # no search shows them (#11540).
+                continue
             rep = RootReport(machine=root.machine, path=root.path)
             report.roots.append(rep)
             _update_root(conn, config, root, rep, keys, do_mount, do_unmount)
@@ -471,7 +482,7 @@ def _carry_forward(old: Path, conn: sqlite3.Connection) -> None:
         conn.executescript(
             "DELETE FROM msg; DELETE FROM message; DELETE FROM session; DELETE FROM root;"
         )
-        conn.executescript(_SCHEMA)
+        conn.executescript(_SCHEMA + _MSG_TABLE)
 
 
 def _now() -> str:
@@ -689,8 +700,12 @@ def _write_one(
 class Query:
     words: tuple[str, ...]
     raw_fts: bool = False
+    # Show messages, and not the sessions that hold them.
+    messages: bool = False
     machine: str | None = None
     project: str | None = None
+    # A machine whose sessions are left out: another index answers for it.
+    without: str | None = None
     include_hidden: bool = False
     limit: int = 20
     # Secrets are taken out of what is shown: on for an answer that leaves the machine.
@@ -710,6 +725,8 @@ class SessionHit:
     hidden: bool
     matches: int
     snippet: str
+    # Lower is better, as SQLite's own rank is.
+    rank: float
 
 
 @dataclass(frozen=True)
@@ -722,6 +739,7 @@ class MessageHit:
     role: str
     ts: str
     snippet: str
+    rank: float
 
 
 @dataclass(frozen=True)
@@ -764,6 +782,9 @@ def _filters(query: Query) -> tuple[str, list[object]]:
     if query.machine is not None:
         clauses.append("s.machine = ?")
         params.append(query.machine)
+    if query.without is not None:
+        clauses.append("s.machine != ?")
+        params.append(query.without)
     if query.project is not None:
         clauses.append(_PROJECT_CLAUSE)
         params.extend(_project_params(query.project))
@@ -775,7 +796,7 @@ def _filters(query: Query) -> tuple[str, list[object]]:
 def open_index(config: Config) -> sqlite3.Connection:
     path = index_path(config)
     if not path.is_file():
-        raise SearchError("no search index yet: run `ccw search --update` first")
+        raise NoIndex("no search index yet: run `ccw search --update` first")
     return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
 
@@ -784,7 +805,7 @@ def _run(conn: sqlite3.Connection, sql: str, params: Sequence[object]) -> list[t
         return conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc) or "busy" in str(exc):
-            raise SearchError(
+            raise Busy(
                 "the search index is busy (an update is writing it); try again in a moment"
             ) from exc
         raise SearchError(f"search words not understood: {exc}") from exc
@@ -917,7 +938,7 @@ def find_sessions(conn: sqlite3.Connection, query: Query) -> tuple[list[SessionH
     best = _best_messages(conn, snippet_expression, [sid for _rank, sid, _count in shown])
     snippets = _snippets(conn, snippet_expression, list(best.values()), mask=query.mask)
     hits: list[SessionHit] = []
-    for _rank, sid, count in shown:
+    for rank, sid, count in shown:
         meta = conn.execute(
             "SELECT machine, label, day, key, title, hidden FROM session WHERE id = ?", (sid,)
         ).fetchone()
@@ -932,6 +953,7 @@ def find_sessions(conn: sqlite3.Connection, query: Query) -> tuple[list[SessionH
                 hidden=bool(meta[5]),
                 matches=count,
                 snippet=snippets.get(best.get(sid, -1), ""),
+                rank=rank,
             )
         )
     return hits, len(ranked)
@@ -944,7 +966,7 @@ def find_messages(conn: sqlite3.Connection, query: Query) -> tuple[list[MessageH
     rows = _run(
         conn,
         "SELECT s.machine, s.label, s.day, s.key, s.hidden, msg.role, msg.ts,"
-        " msg.rowid, s.first_ts FROM msg JOIN message m ON m.id = msg.rowid"
+        " msg.rowid, s.first_ts, msg.rank FROM msg JOIN message m ON m.id = msg.rowid"
         f" JOIN session s ON s.id = m.session_id WHERE msg MATCH ?{where}"
         " AND msg.role != 'title' ORDER BY msg.rank",
         [expression, *params],
@@ -963,6 +985,7 @@ def find_messages(conn: sqlite3.Connection, query: Query) -> tuple[list[MessageH
             role=str(r[5]),
             ts=str(r[6]),
             snippet=snippets[mid],
+            rank=float(cast(float, r[9])),
         )
         for r, mid in zip(shown, ids, strict=True)
     ]
@@ -977,10 +1000,96 @@ def stale_roots(conn: sqlite3.Connection, config: Config) -> list[StaleRoot]:
     }
     stale: list[StaleRoot] = []
     for root in roots_of(config):
+        if root.machine == config.ask_machine:
+            continue
         status, last_ok = seen.get(root.machine, ("never-updated", None))
         if status != "ok":
             stale.append(StaleRoot(root.machine, status, last_ok))
     return stale
+
+
+# Why a root's last update did not read it, in words, for the footer.
+_STALE_WHY = {
+    "sweep-running": "skipped while its sweep or build ran",
+    "not-reachable": "its archive was not reachable",
+    "never-updated": "no update has run since it was added",
+}
+
+
+def _stale_note(stale: StaleRoot) -> str:
+    """One plain footer line for a root the last update did not read
+    (wording asked for by cc-warehouse-main, 10 Dec 2026)."""
+    why = _STALE_WHY.get(stale.status, stale.status.replace("-", " "))
+    if not stale.last_ok:
+        return f"not indexed yet ({why})"
+    return f"hits date from {local_time(stale.last_ok)}; at the last update, {why}"
+
+
+def _one_line(text: str, limit: int = 80) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
+
+
+@dataclass(frozen=True)
+class Row:
+    """One result as it is shown, and its rank among the others."""
+
+    rank: float
+    machine: str
+    text: str
+    snippet: str
+
+
+@dataclass(frozen=True)
+class Found:
+    """One search's whole answer, from this index or from another machine's (#11540)."""
+
+    rows: tuple[Row, ...]
+    total: int
+    labels: tuple[str, ...] = ()
+    # (machine, what to know about it)
+    notes: tuple[tuple[str, str], ...] = ()
+    left_out: int = 0
+
+    def as_row(self) -> dict[str, object]:
+        return {
+            "rows": [[one.rank, one.machine, one.text, one.snippet] for one in self.rows],
+            "total": self.total,
+            "labels": list(self.labels),
+            "notes": [list(one) for one in self.notes],
+        }
+
+
+def _session_row(hit: SessionHit) -> Row:
+    hidden = " [hidden]" if hit.hidden else ""
+    title = f"  {_one_line(hit.title)}" if hit.title else ""
+    many = "es" if hit.matches != 1 else ""
+    text = (
+        f"{hit.label}  {hit.day or '?'}  s:{hit.key}{hidden}  ({hit.matches} match{many}){title}"
+    )
+    return Row(hit.rank, hit.machine, text, _one_line(hit.snippet, 160))
+
+
+def _message_row(hit: MessageHit) -> Row:
+    hidden = " [hidden]" if hit.hidden else ""
+    text = (
+        f"{hit.label}  {hit.day or '?'}  s:{hit.key}{hidden}  {hit.role}  {local_time(hit.ts)}"
+    )
+    return Row(hit.rank, hit.machine, text, _one_line(hit.snippet, 160))
+
+
+def look(config: Config, query: Query) -> Found:
+    """Search this machine's index."""
+    with contextlib.closing(open_index(config)) as conn:
+        if query.messages:
+            messages, total = find_messages(conn, query)
+            rows = [_message_row(hit) for hit in messages]
+        else:
+            sessions, total = find_sessions(conn, query)
+            rows = [_session_row(hit) for hit in sessions]
+        labels = matching_labels(conn, query.project) if query.project is not None else []
+        notes = [(one.machine, _stale_note(one)) for one in stale_roots(conn, config)]
+    return Found(tuple(rows), total, tuple(labels), tuple(notes))
 
 
 def local_time(stamp: str | None) -> str:
