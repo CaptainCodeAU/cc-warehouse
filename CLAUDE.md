@@ -126,6 +126,14 @@ failing) is still a bug to report.
   Trash move can fail (afpAccessDenied) and leave the file in place. What the guard
   cannot see is a SCRIPT that rewrites a file's contents; never use one to reach an
   effect the deletion hook has just refused.
+- **Never walk the whole archive from the Mac** (`find`, `fd`, `du`, `ls -R`, `grep -r` or
+  `rg` from the archive root): the drive is on the network, so it runs for many minutes, and
+  under `engage-heavy` it blocks every other session's heavy work meanwhile. Look in the one
+  folder you need, ask the catalog, or ask Network_Plan-main to list the files on the server.
+  `ccw`'s own verbs and scheduled jobs are not meant here.
+- **Know what you left running.** Before each reply, check every background command you
+  started: stop it once its answer is no longer needed, and look at one that has run for 5
+  minutes. Another session must never have to tell you (the principal, 2027-01-01).
 
 ## Layout
 
