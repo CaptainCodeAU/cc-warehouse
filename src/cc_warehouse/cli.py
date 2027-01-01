@@ -83,6 +83,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("share", "build a sanitized static site for chosen sessions"),
     ("status", "recent captures, counts, store size, last errors"),
     ("doctor", "is capture working, and if not since when"),
+    ("health", "is the server's archive being kept (asks the server)"),
     ("repair", "re-render recent archive folders doctor's desync check flags"),
     ("reconcile", "list sessions on record as permanently unrecoverable"),
     ("verify", "re-hash objects and cross-check the catalog"),
@@ -496,13 +497,14 @@ def _spawn_render(short: str) -> None:
         return
 
 
-def _spawn_send() -> None:
+def _spawn_send() -> bool:
     """Start the send of a session that ended (#11540), detached like `_spawn_render`.
-    Only with a `[send]` table; it decides for itself whether to send now."""
+    Only with a `[send]` table; it decides for itself whether to send now. Whether it
+    was started."""
     try:
         config = load_config()
         if sending.is_off(config):
-            return
+            return False
         subprocess.Popen(
             [sys.executable, "-m", "cc_warehouse", "send", "--after-session"],
             start_new_session=True,
@@ -511,7 +513,8 @@ def _spawn_send() -> None:
             stderr=subprocess.DEVNULL,
         )
     except Exception:
-        return
+        return False
+    return True
 
 
 def _spawn_companions(short: str, transcript_path: Path) -> bool:
@@ -682,6 +685,32 @@ def _report_capture(
     return "ok: captured"
 
 
+def _report_send(
+    config: Config, started: bool, transcript_path: Path, session_uuid: str | None
+) -> str:
+    """What a session's end came to where the machine only sends (#11540, stage 3), logged
+    and as one line. A send looks only in its own homes, so a session it would never find
+    is an error here, where today's hook takes one from anywhere. No path is named: the
+    line goes to the sinks too."""
+    place = Path(os.path.abspath(transcript_path))
+    projects = [home.path / send.PROJECTS_DIR for home in sending.homes(config)[0]]
+    problem = None
+    if not started:
+        problem = "its send could not start; the next send of any kind brings it"
+    elif not transcript_path.is_file():
+        problem = "the session's file is missing, so there is nothing to send"
+    elif not any(place.is_relative_to(os.path.abspath(one)) for one in projects):
+        problem = "this session is in a folder that is not sent; name it in extra_sources"
+    status, message = ("ok", SEND_STARTED) if problem is None else ("error", problem)
+    notify.report(
+        config, notify.NotifyEvent(status, None, None, message, None, session_uuid)
+    )
+    return f"{status}: {message}"
+
+
+SEND_STARTED = "its send has started"
+
+
 def _run_hook() -> int:
     """`ccw hook`: run the SessionEnd capture pipeline; always exit 0 (never-raise, F7).
 
@@ -717,6 +746,13 @@ def _run_hook() -> int:
                 notify.NotifyEvent("skipped_disabled", None, None, "CCW_SKIP_HOOK=1", None),
             )
             outcome = "skipped_disabled"
+        elif config.send_only:
+            # First, so that nothing about this one session can stop the others' send.
+            started = _spawn_send()
+            payload = _read_payload()
+            transcript_path = Path(str(payload["transcript_path"]))
+            session_id = _str_field(payload, "session_id")
+            outcome = _report_send(config, started, transcript_path, session_id)
         else:
             payload = _read_payload()
             transcript_path = Path(str(payload["transcript_path"]))
@@ -1144,6 +1180,8 @@ def _voice_line(config: Config, record: Mapping[str, object]) -> str | None:
     if status == "error":
         reason = str(record.get("message") or "").strip() or "unknown error"
         return f"Transcript capture failed. {reason}"
+    if record.get("message") == SEND_STARTED:
+        return "Transcript saved. Its send has started."
     return f"Transcript captured to {_spoken_label(config, record.get('session'))}"
 
 
@@ -1502,13 +1540,13 @@ def _run_companions(args: Sequence[str]) -> int:
     config: Config | None = None
     try:
         config = load_config()
-        if transcript_arg is None:
+        if transcript_arg is None or config.send_only:
             return 0
         return _companions_pass(config, short, Path(transcript_arg))
     except Exception:
         return 0
     finally:
-        if config is None or config.archive_root is not None:
+        if config is None or (config.archive_root is not None and not config.send_only):
             _spawn_render(short)
         # Last, and from here rather than the hook, so the hook's time cannot change.
         _spawn_send()
@@ -2034,6 +2072,11 @@ def _run_project(args: Sequence[str]) -> int:
         return 1
 
     config = load_config()
+    if config.send_only:
+        print(
+            "note: this machine only sends, so its own list is old; the server has the new one",
+            file=sys.stderr,
+        )
     conn = catalog.open_catalog(config.root)
     try:
         if sub == "list":
@@ -3172,10 +3215,19 @@ def _run_holds(args: Sequence[str]) -> int:
     yes = (holds.HELD, holds.HELD_BUT_OWNER_LINES)
     config = _load(())
     root = config.archive_root
+    if config.send_only:
+        # Its own archive stopped. The one the server keeps is read through the view.
+        try:
+            root = afar.view_folder(config)
+        except ask.Failed as exc:
+            print(f"Error: {exc.said}", file=sys.stderr)
+            return 2
     if root is None:
         print("Error: holds needs an archive (no [archive_root] is set)", file=sys.stderr)
         return 2
-    problem = archive.root_problem(root, config.archive_timezone, warehouse_root=config.root)
+    problem = None if config.send_only else archive.root_problem(
+        root, config.archive_timezone, warehouse_root=config.root
+    )
     if problem is not None:
         print(f"Error: {problem}", file=sys.stderr)
         return 2
@@ -3435,9 +3487,16 @@ def _run_answer(args: Sequence[str]) -> int:
 
 
 def _health_here(config: Config) -> int:
-    report = doctor.diagnose(config, folders=False)
-    print(doctor.report_text(report))
+    report = doctor.archive_health(config)
+    print(doctor.archive_health_text(report))
     return 0 if report.ok else 1
+
+
+def _run_health(args: Sequence[str]) -> int:
+    """`ccw health` (#11540): asked of the server when `[ask]` names one; else of the
+    archive this machine keeps. `ccw doctor` is about this machine alone."""
+    config = _load(args)
+    return ask.show(config, "health") if _asks(config) else _health_here(config)
 
 
 def _answer_search(args: Sequence[str]) -> answer.Ran:
@@ -3994,6 +4053,7 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
     ),
     "status": ((("(no options)", "recent captures, counts, store size, last errors"),), False),
     "doctor": ((("(no options)", "is capture working, and if not since when"),), False),
+    "health": ((("(no options)", "asks the server; on the server, looks at its archive"),), False),
     "repair": (
         (("--quiet", "stdout is one dated summary line; failures and exit code unaffected"),),
         False,
@@ -4234,6 +4294,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         _log_write_faults()
 
 
+# Each verb that writes the archive or the catalogue, and when this call of it would
+# (#11540, stage 3). A new verb that writes either goes in here, and
+# test_every_verb_is_on_one_side_or_the_other asks which side it is on.
+_WRITES: dict[str, Callable[[Sequence[str]], bool]] = {
+    "sweep": lambda args: "--dry-run" not in args,
+    "repair": lambda args: True,
+    "archive": lambda args: "--verify" not in args,
+    "build": lambda args: True,
+    "migrate": lambda args: True,
+    "import": lambda args: "--dry-run" not in args,
+    "reindex": lambda args: "--dry-run" not in args,
+    # `--open` shows a page of the server's, and a path is a render of its own.
+    "render": lambda args: "--open" not in args
+    and any(one.partition("=")[0] == "--session" for one in args),
+    "relocate": lambda args: "--apply" in args,
+    "project": lambda args: bool(args) and args[0] in ("rename", "move", "merge"),
+}
+# A timer starts these, so they end well: a job that fails each night is soon not read.
+_JOBS = frozenset({"sweep", "repair", "archive"})
+# What a person could want done all the same, and where.
+_ON_THE_SERVER = frozenset({"relocate", "project"})
+
+
+def _refused_here(verb: str, args: Sequence[str]) -> int | None:
+    """The exit code of a verb that would write, on a machine that only sends; None when
+    it may run. One place, so no handler can forget it, and read from the machine's own
+    config, so no `--config` can get round it."""
+    writes = _WRITES.get(verb)
+    if writes is None or not writes(args) or not load_config().send_only:
+        return None
+    said = "this machine only sends (send_only), and the server keeps the archive"
+    if verb in _JOBS and "--init" not in args:
+        print(f"{verb}: skipped: {said}")
+        return 0
+    where = "; run it on the server" if verb in _ON_THE_SERVER else ""
+    print(f"Error: {said}{where}", file=sys.stderr)
+    return 2
+
+
 def _dispatch(argv: Sequence[str] | None = None) -> int:
     """The body of `main`: one verb, chosen from `argv`."""
     args = list(argv) if argv is not None else sys.argv[1:]
@@ -4261,6 +4360,9 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         print(f"Error: unrecognised option {offender!r} for {verb!r}", file=sys.stderr)
         print(f"run 'ccw {verb} -h' for a verb's options", file=sys.stderr)
         return 2
+    refused = _refused_here(verb, args[1:])
+    if refused is not None:
+        return refused
     # `version` is dispatched here rather than beside `-v` above so that it, too,
     # passes the unknown-flag check; the leading-flag forms cannot carry options.
     if verb == "version":
@@ -4287,6 +4389,8 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_status()
     if verb == "doctor":
         return _run_doctor()
+    if verb == "health":
+        return _run_health(args[1:])
     if verb == "repair":
         return _run_repair(args[1:])
     if verb == "reconcile":

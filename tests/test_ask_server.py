@@ -60,21 +60,6 @@ def test_the_answer_is_the_servers_own(world: World, args: list[str]) -> None:
     assert len(world.calls()) == 1
 
 
-def test_health_is_what_doctor_says_on_the_server(world: World) -> None:
-    own = world.there("doctor")
-    config = load_config(env=world.mac)
-    said = ask.ask(config, menu.Question("health", (), {}, ask_world.MAC_ZONE))
-    assert (said.code, said.err) == (own.code, own.err)
-    unlike = [
-        (one.split()[0], two.split()[:2])
-        for one, two in zip(own.out.splitlines(), said.out.splitlines(), strict=True)
-        if one != two
-    ]
-    # The newest folders are out of sight there: left out, and never called missing.
-    assert unlike and all(after[0] == "ok" for _before, after in unlike)
-    assert said.out.count("cannot see the session folders") == 2
-
-
 def test_days_and_times_are_the_askers(world: World) -> None:
     """The server runs on UTC, where the late session is still on the 5th."""
     found = world.asks("search", "zebra", "--since", "2026-01-06", "--messages")

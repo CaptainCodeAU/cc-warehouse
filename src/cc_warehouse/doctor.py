@@ -1815,7 +1815,6 @@ def _archive_root_check(config: Config) -> tuple[bool, str]:
 # 2026-11-28, Network_Plan's every-machine design (close.md item 5): what the
 # two lines that cannot be checked say while the share is away.
 SHARE_AWAY_SKIPPED = "share away: not checked, the archive is not mounted"
-FOLDERS_UNSEEN = "not checked: the login that answers cannot see the session folders"
 HEARTBEAT_FILE = "heartbeat.json"
 _REFUSAL_PREFIX = "archive write refused"
 
@@ -1891,6 +1890,9 @@ def _last_share_write(config: Config) -> tuple[datetime | None, str, str]:
     machine = beat.get("machine")
     name = machine if isinstance(machine, str) else "this machine"
     carried, at, share = beat.get("share_written_at"), beat.get("at"), beat.get("share")
+    if sweep.SHARE_SWEPT in beat:
+        # A send left this one: its times are the server's yes, not a write to the share.
+        carried, share = beat[sweep.SHARE_SWEPT], None
     if isinstance(carried, str) and (moment := _moment(carried)) is not None:
         return moment, name, ""
     if share == "written" and isinstance(at, str) and (moment := _moment(at)) is not None:
@@ -1999,12 +2001,9 @@ def diagnose(
     config: Config,
     home: Path | None = None,
     source: Path | None = None,
-    *,
-    folders: bool = True,
 ) -> Report:
-    """Every check, in the order an operator would ask them. `folders` is False where the
-    session folders are out of sight (`ccw answer`, #11540): they are then left out and
-    said to be, never called missing."""
+    """Every check, in the order an operator would ask them. A machine that only sends
+    (#11540) has its own: nothing here keeps an archive, so no line may speak of one."""
     where = home if home is not None else Path.home()
     walk_root = source if source is not None else where / ".claude" / "projects"
     checks: list[Check] = []
@@ -2045,6 +2044,9 @@ def diagnose(
         else:
             detail = "NO capture hook is registered; sessions are not being captured"
     checks.append(Check("hook", bool(matches), detail))
+
+    if config.send_only:
+        return Report((*checks, *_only_sends(config)))
 
     last = _last_capture(config.root)
     checks.append(
@@ -2114,12 +2116,11 @@ def diagnose(
     # would FAIL on every one; the `archive root` line owns the verdict.
     away = is_share_away(config)
     checked, problems, pending, first_problem, render_only = (
-        (0, 0, 0, None, False) if away or not folders else _desync_full(config)
+        (0, 0, 0, None, False) if away else _desync_full(config)
     )
     pending_suffix = f", {pending} pending render(s)" if pending else ""
-    skipped = SHARE_AWAY_SKIPPED if away else FOLDERS_UNSEEN
-    if away or not folders:
-        desync_detail = skipped
+    if away:
+        desync_detail = SHARE_AWAY_SKIPPED
     elif config.archive_root is None:
         desync_detail = "no archive configured"
     elif checked == 0:
@@ -2143,13 +2144,13 @@ def diagnose(
     # head is never read by build and can be permanent (two data files that
     # once shared one bare `session` folder), so it is reported only.
     checked_uuidless, visible_missing, hidden_missing, example = (
-        (0, 0, 0, None) if away or not folders else _unreadable(config)
+        (0, 0, 0, None) if away else _unreadable(config)
     )
     hidden_note = (
         f"; {hidden_missing} hidden (never built, reported only)" if hidden_missing else ""
     )
-    if away or not folders:
-        unreadable_detail = skipped
+    if away:
+        unreadable_detail = SHARE_AWAY_SKIPPED
     elif visible_missing:
         unreadable_detail = (
             f"{visible_missing} visible session(s) not at their archive path, so ccw build"
@@ -2236,56 +2237,160 @@ def diagnose(
     root_ok, root_detail = _share_away_check(config) if away else _archive_root_check(config)
     checks.append(Check("archive root", root_ok, root_detail))
 
-    module = Path(cc_warehouse.__file__).parent
-    mode = install_mode(module)
-    checks.append(
-        Check(
-            "install",
-            True,
-            install_detail(mode, module, buildinfo.read(), cc_warehouse.__version__),
-            blocking=False,
-        )
-    )
+    checks.append(_install_check())
 
+    # #11540: the machine was told to only send and cannot, so it still archives. A
+    # second writer where nobody expects one, so it FAILs.
+    refused = config.send_only_problem
+    if refused is None and config.files_unread and sweep.was_send_only(config.root):
+        refused = "a config file cannot be read, and this machine only sent until now"
+    if refused is not None:
+        checks.append(
+            Check(
+                "send only",
+                False,
+                f"refused: {refused}; until that is mended this machine"
+                " sends nothing it was told to, and keeps its sessions in its own old"
+                f" archive ({config.archive_root})",
+            )
+        )
     # #11540: only on a machine that sends; never blocking, whatever it says.
     sent = sending.doctor_line(config)
     if sent is not None:
         checks.append(Check("send", *sent, blocking=False))
 
+    checks += [_locks_check(config), _config_check(config)]
+    return Report(tuple(checks))
+
+
+def _only_sends(config: Config) -> list[Check]:
+    """The checks of a machine that only sends (#11540, stage 3), after the hook's. It is
+    well when the server said yes lately. Nothing is asked over the network: the server's
+    own state is `ccw health`'s."""
+    found = sending.health(config)
+    checks = [
+        Check("uncaptured", True, found.waiting, blocking=False),
+        Check("overdue", *found.overdue),
+        Check(
+            "archive root",
+            True,
+            "on the server; ask it with `ccw health`. This machine only sends (send_only)",
+            blocking=False,
+        ),
+        _install_check(),
+    ]
+    if config.ask_problem is not None:
+        checks.append(
+            Check("ask", False, f"the server cannot be asked anything: {config.ask_problem}")
+        )
+    return [*checks, Check("send", *found.send), _locks_check(config), _config_check(config)]
+
+
+def _install_check() -> Check:
+    module = Path(cc_warehouse.__file__).parent
+    return Check(
+        "install",
+        True,
+        install_detail(
+            install_mode(module), module, buildinfo.read(), cc_warehouse.__version__
+        ),
+        blocking=False,
+    )
+
+
+def _locks_check(config: Config) -> Check:
     # W-20260929-A84: which locks some process holds right now (kernel flocks,
     # probed without taking them). Informational, never blocking. It exists
     # so the deploy step "reinstall ccw only when no batch is running" can be
     # checked by eye: a ccw from before A84 writes PID files and a ccw from
     # after takes flocks, and the two do not see each other's locks.
     held = store.held_lock_names(config.root)
-    checks.append(
-        Check(
-            "locks",
-            True,
-            f"held: {', '.join(held)} (a batch or capture is running)" if held else "none held",
-            blocking=False,
-        )
+    return Check(
+        "locks",
+        True,
+        f"held: {', '.join(held)} (a batch or capture is running)" if held else "none held",
+        blocking=False,
     )
 
+
+def _config_check(config: Config) -> Check:
+    return Check(
+        "config",
+        True,
+        f"root={config.root} archive_root={config.archive_root}"
+        f" zone={config.archive_timezone} keep_objects={config.keep_objects}"
+        f" keep_projections={config.keep_projections}"
+        + (" send_only=True" if config.send_only else ""),
+        blocking=False,
+    )
+
+
+# --- the archive a server keeps (`ccw health`) -----------------------------------------
+
+# A nightly sweep, and half a day for one that ran late.
+SWEEP_LIMIT = 36 * 3600.0
+
+
+def archive_health(config: Config) -> Report:
+    """Whether the archive this machine keeps is being kept (#11540, stage 3): its marker,
+    and its own nightly sweep. It has no capture hook, so none is asked for. The login
+    that answers sees no session folder, and none is looked at."""
+    root = config.archive_root
+    if root is None:
+        return Report((Check("archive root", False, "this machine keeps no archive"),))
+    checks = [Check("archive root", *_archive_root_check(config))]
+    beat: dict[str, object] = {}
+    try:
+        beat = _json_object((root / archive.HEARTBEAT_REMOTE).read_text("utf-8")) or {}
+        why = "its last sweep left a note that cannot be read"
+    except FileNotFoundError:
+        why = "no sweep has finished here"
+    except (OSError, ValueError) as exc:
+        why = f"its last sweep's note cannot be read: {type(exc).__name__}"
+    at = beat.get("at")
+    moment = _moment(at if isinstance(at, str) else None)
+    if moment is None:
+        checks.append(Check("sweep", False, why))
+    else:
+        age = (datetime.now(UTC) - moment).total_seconds()
+        if age < -sending.AHEAD_LIMIT:
+            ok, said = False, "the last sweep is dated in the future, so a clock was wrong"
+        else:
+            ok, said = age < SWEEP_LIMIT, f"the last sweep finished {_age(age)} ago"
+        checks.append(Check("sweep", ok, said))
+        counts = [
+            f"{value} {word}"
+            for key, word in (
+                ("items", "looked at"),
+                ("stored", "stored"),
+                ("failed", "failed"),
+                ("unfiled", "with no current folder"),
+            )
+            if isinstance(value := beat.get(key), int)
+        ]
+        # Said and not judged: one bad file must not hide that the rest is kept.
+        checks.append(Check("counts", True, "in that sweep: " + ", ".join(counts), False))
     checks.append(
-        Check(
-            "config",
-            True,
-            f"root={config.root} archive_root={config.archive_root}"
-            f" zone={config.archive_timezone} keep_objects={config.keep_objects}"
-            f" keep_projections={config.keep_projections}",
-            blocking=False,
-        )
+        Check("version", True, f"ccw {cc_warehouse.__version__}", blocking=False)
     )
     return Report(tuple(checks))
 
 
-def report_text(report: Report) -> str:
-    lines = [
+def archive_health_text(report: Report) -> str:
+    end = "being kept" if report.ok else "NOT being kept"
+    return "\n".join([*_check_lines(report), "", f"health: the server's archive is {end}"])
+
+
+def _check_lines(report: Report) -> list[str]:
+    return [
         f"  {'ok ' if check.ok else 'FAIL' if check.blocking else '   '} "
         f"{check.name:<11} {check.detail}"
         for check in report.checks
     ]
+
+
+def report_text(report: Report) -> str:
+    lines = _check_lines(report)
     lines.append("")
     lines.append("doctor: capture is working" if report.ok else "doctor: capture is NOT working")
     return "\n".join(lines)

@@ -272,6 +272,7 @@ emit plus the hardening rules from SPEC section 7.
 | `ccw intake --at DIR` | on the server: take in each finished batch in DIR's `drop/`, and write the receipt the machine reads back. Counts on stdout, names only in the receipt; exit 0 when every listed file is held |
 | `ccw compare --mac DIR --server DIR --at DIR --state DIR` | on the server: compare the two archives after both sweeps, print the night's line and a `phone: ` line with counts only, and keep the count of clean nights in the state folder. Reads both archives, writes neither. Exit 0 for a clean night |
 | `ccw send [--all] [--dry-run] [--wait MINUTES]` | send this machine's Claude files to the one server and answer from its receipt (#11540, stage 2; section 15, 2026-12-26). Off until `[send]` names a server. Exit 0 yes, 1 no, 2 off or wrong use, 3 cannot tell. `--after-session` is what a session's end starts |
+| `ccw health` | is the server's archive being kept: asked of the server when `[ask]` names one, else of the archive this machine keeps. Its marker and its last nightly sweep decide the exit code; counts inside that sweep are only said (#11540, stage 3; section 15, 2027-01-01) |
 | `ccw answer` | on the server: read one question on stdin, answer it in one JSON line on stdout; no argument, a fixed menu (`status`, `health`, `search`, `find`), writes nothing (#11540, stage 3; section 15, 2027-01-01). Exit 0 answered, 2 refused, 3 busy, 4 too late, 5 out of memory, 6 failed |
 | v1.1: `ccw search`; v1.2: `ccw mcp` | per BRAINSTORM cut (`ccw import` landed early, 2026-08-04, ticket 25.4: the data it rescues exists in one place and `~/.claude` is scheduled to go) |
 
@@ -3259,10 +3260,66 @@ no answer. The detail goes to this machine's `logs/capture.jsonl` as `ask-failed
 words of the question. The server logs nothing, and says no error's own text, which may repeat
 the question.
 
-**The server's login cannot see the session folders,** so `health` leaves out the two checks
-that read them and says so (`doctor.diagnose(folders=False)`); `ccw doctor` is unchanged.
+**The server's login cannot see the session folders,** so `health` looks at none (the next
+entry says what it judges).
 Neither database uses SQLite's WAL mode, so a login that cannot write can read both. Tests:
 `tests/test_ask_*.py`, where the login is shut out of every write.
 
 **Search reads the index a fixed number of times.** It ran the whole search again for each
 result shown. Tests: `tests/test_search_shown.py`.
+
+### 2027-01-01 - `send_only`: a machine that only sends, off until the config says so
+
+Record: cc-warehouse #11540, stage 3. One server keeps the archive, so this machine must stop
+writing its own, and everything that judged the machine by that archive has to judge it by the
+server's word.
+
+**One setting, top level: `send_only = true`.** Absent or false, every command, line and exit
+code is as it was. `archive_root`, the catalogue and the search index stay where they are,
+unused, so the way back is to take one line out.
+
+**It needs a `[send]` table that can be used.** Without one a session would be neither archived
+nor sent, so the setting is refused: the machine archives as before, and doctor FAILs, saying
+both. A wrong or missing `[ask]` does not refuse it, because months after the switch one typo
+would start a second writer on an old archive. The sends go on, doctor FAILs, and only the
+commands that ask stop.
+
+**One guard, before any verb runs** (`cli._refused_here`), from one table of the verbs that
+write the archive or the catalogue. It reads the machine's own config, so no `--config` gets
+round it. `sweep`, `repair` and `archive` are started by timers, so they end with one line and
+exit 0; the others say the same as an error, exit 2. `relocate` and `project rename`, `move` and
+`merge` say to run it on the server. Reading, and every `--dry-run`, still works. A new verb
+fails a test until it is put on one side.
+
+**A session's end starts a send and nothing else.** The hook still never raises and never
+waits. A session outside the homes that are sent is an error, since no send would ever find it.
+A session's end sends even when this machine has lost its own record of a first full send:
+elsewhere that gate saves a large first send for a chosen hour, here nothing else keeps the
+session.
+
+**What doctor says is the machine's own side, and no network is used.** `send` decides. It FAILs
+when a file is not held, when there was no yes for 36 hours although sends were tried, and when
+sessions went on but nothing was tried. A machine that was off gets those 36 hours from its
+return, once. `uncaptured` counts the sessions whose present version has no yes, with the age of
+the oldest, and never FAILs: it is above zero whenever a session is open. `overdue` FAILs for a
+session that was there when the last yes was listed and that the server has in no version, such
+as one behind a link. The lines about sweeps, renders and folders are left out.
+
+**`ccw health` is the server's side.** A server has no capture hook, so doctor's lines were the
+wrong ones there. It judges the archive's marker and the last finished sweep, 36 hours at most.
+
+**`ccw holds` reads the view** (`[ask].view`), never the old archive, which would say no to all
+that is new. With no view it answers nothing, exit 2, so nothing is packed.
+
+**`heartbeat.json` is kept alive by a yes,** because other tools read it to see that the archive
+is written. It is written only when the last one is 12 hours old: a job that sends when this
+file changes would otherwise start itself for ever. The time a sweep last wrote the share stays
+beside it (`share_swept_at`), so after the way back no send counts as a write to the share.
+
+**The way back:** take `send_only` and `[ask]` out, then `ccw sweep`. It files everything made
+meanwhile, once. One thing it cannot read is a session packed (`.jsonl.zst`) since the switch:
+only the server has that one's words, so packing waits until the way back is no longer wanted.
+
+**Left open:** a rename from this machine. A rename anywhere moves no folder: new versions go
+under the new label, and the old folder stays as it was. Tests: `tests/test_send_only.py`,
+`tests/test_send_only_doctor.py`, `tests/test_health.py`.

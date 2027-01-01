@@ -228,6 +228,7 @@ silently.
 | `ccw share` | build a sanitized static site for chosen sessions |
 | `ccw status` | recent captures, counts, store size, last errors |
 | `ccw doctor` | is capture working, and if not, since when |
+| `ccw health` | is the server's archive being kept (asks the server, see `[ask]`) |
 | `ccw verify` | re-hash stored objects and cross-check the catalog |
 | `ccw repair` | re-render recent archive folders `doctor`'s desync check flags |
 | `ccw reconcile` | list sessions on record as permanently unrecoverable |

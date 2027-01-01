@@ -158,6 +158,12 @@ machines runs today - so don't treat "no config" as broken. It just means nobody
 - If they say no (or you're not sure), leave the file absent or unchanged, and tell the
   human that's a supported choice, not a gap.
 
+**A machine that only sends** has `send_only = true` in its config, and its `ccw doctor` has a
+`send` line and `send_only=True` on the `config` line. Its archive is on the server, so never
+fix a missing local archive there, never run `--init`, and never take the line out yourself:
+that starts a second archive. `ccw health` says how the server's archive is. When doctor FAILs
+with `send only: refused`, the `[send]` table is wrong: show the operator the line.
+
 ### Step 2b: a machine whose archive is a share folder mounted only during its sweep
 
 Some operators run `ccw` on several machines, each writing its own sessions into its own

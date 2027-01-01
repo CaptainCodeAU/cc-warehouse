@@ -24,6 +24,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 A machine can ask one server instead of keeping its own copy. With an `[ask]` table in config.toml, `ccw status` and `ccw search` are answered by the server, and `ccw share` and `ccw render --session s:KEY --open` read the session from a read-only view of its archive. `ccw search` still searches the other machines' archives on this one, and names a half that cannot answer. Off with no `[ask]` table. On the server, `ccw answer` takes one question from a fixed menu.
 
+A machine can stop keeping an archive and only send (`send_only = true`, off by default). A session's end then starts a send and nothing else, the scheduled `sweep`, `repair` and `archive` end with one line, and the other verbs that would write refuse. `ccw doctor` is well when the server has said yes lately, says how many sessions wait and for how long, and uses no network. `ccw holds` reads the view of the server's archive. A send that got its yes keeps `heartbeat.json` alive for the tools that read it. Taking the line out brings back what was, and one `ccw sweep` files everything made meanwhile.
+
+`ccw health` is new: is the server's archive being kept? On the server it looks at the archive's marker and its last sweep.
+
 `ccw search` is much faster when it shows many results: on a made-up index of 344,438 messages, 200 results took 6.7 seconds and now take 0.1, with the same results in the same order.
 
 An option typed as `--name=value` counts everywhere. `ccw search --limit=5`, `--machine=x` and `--project=x` were ignored without a word.

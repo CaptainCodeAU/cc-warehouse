@@ -116,23 +116,24 @@ def _place(raw: object) -> tuple[share.Resolved, str]:
     return share.Resolved(short, sha, label, slug, first_ts, uuid), folder
 
 
-def _view(config: Config) -> Path:
-    view = config.ask_view
-    if view is None:
+def view_folder(config: Config) -> Path:
+    """The folder where the server's archive is mounted to read, or `ask.Failed`."""
+    place = config.ask_view
+    if place is None:
         raise ask.Failed("set [ask].view to the folder where the server's archive is mounted")
     try:
-        there = (view / archive.ROOT_MARKER).is_file()
+        there = (place / archive.ROOT_MARKER).is_file()
     except OSError:
         there = False
     if not there:
-        raise ask.Failed(f"the view of the server's archive is not mounted at {view};"
+        raise ask.Failed(f"the view of the server's archive is not mounted at {place};"
                          " mount it and try again")
-    return view
+    return place
 
 
 def find(config: Config, keys: Sequence[str], days: Mapping[str, str]) -> Places:
     """Ask the server for these sessions. Raises `ask.Failed` or `menu.Refused`."""
-    view = _view(config)
+    view = view_folder(config)
     zone = ask.zone()
     if zone is None:
         raise menu.Refused(ask.NO_ZONE)

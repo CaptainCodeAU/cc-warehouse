@@ -191,6 +191,31 @@ has had a yes; here that was the first full send, 2026-12-31 18:11 (86,489 files
 has a `send` line for it. Since 2027-01-01 two scheduled jobs send too, one when the sweep
 ends and one weekly: see the table above.
 
+### A machine that only sends (`send_only`, #11540; not switched on yet)
+
+With `send_only = true` in config.toml the hook starts the send and does nothing else, and the
+server's archive is the one that counts. What changes on this machine:
+
+- **The hook's outcome** is `ok: its send has started`, or `error: ...` when the send could not
+  start, the file is missing, or the session is in a folder that is not sent.
+- **`ccw-sweep`, `ccw-ended`, `ccw-repair` and `ccw-archive`** may stay loaded: each ends with
+  one line, `skipped: this machine only sends`, and exit 0.
+- **`ccw doctor`** judges the sends (36 hours at most since a yes) and asks nobody. `Uncaptured:
+  N session(s)` is then the sessions the server has not confirmed yet, never a failure. `ccw
+  health` asks the server about its archive.
+- **Before the switch,** the last `repair-summary` line in `logs/capture.jsonl` must say
+  `open_refusals: 0`. No repair writes a new one after it, so the session-start check would
+  repeat an old refusal for good.
+- **`ccw holds`**, which `transcript-compress` asks before it packs, reads `[ask].view`. Not
+  mounted: exit 2, and nothing is packed.
+- **`heartbeat.json`** is written by a daily send that got its yes, at most every 12 hours. The
+  limit matters: `ccw-send` starts when that file changes, so a write after each yes would
+  start it for ever. It no longer means that a sweep ended here.
+
+**The way back:** take out `send_only` and the `[ask]` table, run `ccw sweep`, then `ccw doctor`.
+Doctor FAILs `overdue` until that sweep has run, and is right to. A session packed since the
+switch cannot be read by a sweep here, so leave packing off while the way back may be needed.
+
 ### Picking up a change to the plugin's hooks
 
 The hooks run from a CACHED COPY, not from this checkout:

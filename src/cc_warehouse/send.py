@@ -388,6 +388,50 @@ def missing(note_root: Path) -> dict[str, str]:
     return _load_note(note_root).missing
 
 
+@dataclass(frozen=True)
+class SessionFile:
+    """One session's own file on this machine, and what the server said it holds of it."""
+
+    path: str
+    modified: float
+    # The later of its date and the moment anything about it last changed.
+    touched: float
+    # The server holds it as it is now, by size and date. Never proof, like `_unchanged`.
+    held: bool
+    # The server holds some version of it.
+    known: bool
+
+
+def sessions(homes: Sequence[Home], note_root: Path) -> tuple[bool, list[SessionFile]]:
+    """Whether the note says anything (False when it is lost), and every session of these
+    homes. From the note and the files' dates alone: no session is read, so `ccw doctor`
+    can ask at each start. One counts as held in whichever project folder it was sent
+    from, because a renamed folder loses nothing."""
+    note = _load_note(note_root)
+    found_all: list[SessionFile] = []
+    confirmed: dict[str, list[Listed]] = {}
+    for path, one in note.confirmed.items():
+        if path.endswith(".jsonl"):
+            confirmed.setdefault(path.rpartition("/")[2], []).append(one)
+    for home in homes:
+        for path in sorted((home.path / PROJECTS_DIR).glob("*/*.jsonl")):
+            try:
+                found = path.stat()
+            except OSError:
+                continue  # gone since, or a link to nothing
+            copies = confirmed.get(path.name, [])
+            found_all.append(
+                SessionFile(
+                    f"{home.name}/{path.relative_to(home.path).as_posix()}",
+                    found.st_mtime,
+                    max(found.st_mtime, found.st_ctime),
+                    any(_unchanged(found, one) for one in copies),
+                    bool(copies),
+                )
+            )
+    return bool(note.confirmed), found_all
+
+
 def settle(note_root: Path, receipt: bytes | None, told: Iterable[str] = ()) -> None:
     """Take a receipt into the note now, so the next send does not hear it as news, and
     drop the missing files a person was `told` of. A send that is running does the

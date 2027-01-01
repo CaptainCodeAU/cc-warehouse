@@ -323,6 +323,10 @@ class Config:
     search_roots: tuple[SearchRoot, ...] = ()
     # Where `ccw send` sends. None is off, the default: then nothing is ever sent.
     send: SendTarget | None = None
+    # This machine only sends: it writes no archive and no catalogue (#11540, stage 3).
+    send_only: bool = False
+    # Why `send_only` is there and not obeyed; it is in config_errors too.
+    send_only_problem: str | None = None
     # Why a `[send]` table that is there cannot be used; it is in config_errors too.
     send_problem: str | None = None
     # The server that answers `ccw status` and `ccw search` (#11540, `[ask]`). None is
@@ -535,6 +539,23 @@ def _keep_objects(merged: Mapping[str, object], problems: list[str]) -> bool:
     return False
 
 
+def _send_only(
+    merged: Mapping[str, object], target: SendTarget | None
+) -> tuple[bool, str | None]:
+    """Whether this machine only sends, and why not when the config says it should
+    (#11540, stage 3). Without a `[send]` table that can be used, a session would be
+    neither archived nor sent, so the setting is then refused. A wrong `[ask]` does not
+    refuse it: that would start a second writer on an old archive."""
+    raw = merged.get("send_only")
+    if raw is None or raw is False:
+        return False, None
+    if raw is not True:
+        return False, f"send_only must be true or false, not {raw!r}"
+    if target is None:
+        return False, "send_only needs a [send] table that can be used"
+    return True, None
+
+
 def _keep_projections(merged: Mapping[str, object], problems: list[str]) -> bool:
     """Whether the old projections tree is still written (slice 19j).
 
@@ -701,12 +722,18 @@ def load_config(
     if send_problem is not None:
         problems.append(send_problem)
     asked, ask_problem = _ssh_target(merged, "ask", _ASK_KEYS)
+    send_only, send_only_problem = _send_only(merged, target)
+    if send_only_problem is not None:
+        problems.append(send_only_problem)
     search_roots = _search_roots(merged, problems)
     ask_machine: str | None = None
     ask_view: Path | None = None
     if asked is not None:
         ask_machine, ask_view, ask_problem = _ask_places(merged, search_roots)
         asked = asked if ask_problem is None else None
+    elif send_only and ask_problem is None:
+        # Its own catalogue stopped, so an answer from it would look right and be old.
+        ask_problem = "send_only needs an [ask] table, to ask the server what it holds"
     if ask_problem is not None:
         problems.append(ask_problem)
 
@@ -792,6 +819,8 @@ def load_config(
         search_roots=search_roots,
         send=target,
         send_problem=send_problem,
+        send_only=send_only,
+        send_only_problem=send_only_problem,
         ask=asked,
         ask_problem=ask_problem,
         ask_machine=ask_machine,

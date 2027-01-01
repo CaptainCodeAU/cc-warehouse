@@ -2065,6 +2065,55 @@ SHARE_WRITTEN = "written"
 SHARE_UNREACHABLE = "unreachable"
 
 
+# When a sweep last wrote the share. Only in a heartbeat a send left, whose own times are
+# the server's yes: a later sweep and `ccw doctor` must not take those for its own.
+SHARE_SWEPT = "share_swept_at"
+# A send leaves a heartbeat no more often than this, and that is not only thrift: a job
+# that starts when the file changes, and sends, would otherwise start itself for ever.
+SENT_BEAT_SECONDS = 12 * 3600.0
+
+
+def write_sent_heartbeat(config: Config, at: float) -> None:
+    """On a machine that only sends: the server said yes at `at`, so the archive was
+    written. Who reads the heartbeat to see that the archive is kept goes on working
+    (#11540, stage 3). Raises OSError."""
+    import socket
+
+    import cc_warehouse
+
+    path = config.root / HEARTBEAT_LOCAL
+    before = _previous_heartbeat(path)
+    written = before.get("share_written_at")
+    try:
+        age = at - datetime.fromisoformat(str(written)).timestamp()
+    except ValueError:
+        age = None
+    if age is not None and 0 <= age < SENT_BEAT_SECONDS:
+        return
+    now = datetime.fromtimestamp(at, UTC).isoformat()
+    beat: dict[str, object] = {
+        "machine": socket.gethostname(),
+        "at": now,
+        "ccw_version": cc_warehouse.__version__,
+        "items": 0,
+        "stored": 0,
+        "failed": 0,
+        "share": SHARE_WRITTEN,
+        "share_written_at": now,
+        SHARE_SWEPT: before.get(SHARE_SWEPT, written),
+    }
+    if config.archive_root is not None:
+        beat["archive_root"] = str(config.archive_root)
+    if isinstance(unfiled := before.get("unfiled"), int):
+        beat["unfiled"] = unfiled
+    store.atomic_write(path, (json.dumps(beat, indent=2) + "\n").encode())
+
+
+def was_send_only(root: Path) -> bool:
+    """Whether the last heartbeat here was left by a send and not by a sweep."""
+    return SHARE_SWEPT in _previous_heartbeat(root / HEARTBEAT_LOCAL)
+
+
 def _previous_heartbeat(path: Path) -> dict[str, object]:
     """The last local heartbeat, or {} when there is none readable."""
     try:
@@ -2114,7 +2163,7 @@ def write_heartbeat(
     at = datetime.now(UTC).isoformat()
     local = config.root / HEARTBEAT_LOCAL
     before = _previous_heartbeat(local)
-    previous = before.get("share_written_at")
+    previous = before.get(SHARE_SWEPT, before.get("share_written_at"))
     previous = previous if isinstance(previous, str) else None
     if unfiled is None:
         carried = before.get("unfiled")
