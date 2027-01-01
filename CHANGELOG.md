@@ -22,6 +22,10 @@ The per-slice retros live in `contract/HARNESS.md` section 8, and the decisions 
 
 ## Unreleased
 
+### 0.1.19 - 2027-01-02
+
+`ccw compare` explains 2 more kinds of difference, each from evidence, that a session at work through the night makes between the 2 sweeps: a title, a sub-agent's note or a compaction draft that was written over (the list the machine sent must show that the server has the later one), and an older compaction draft that only the Mac's archive has (the server must hold a later draft, or the session's own later compaction). Each has its own count on the night's line. Nothing else in `ccw` changes, and no page is redrawn.
+
 ### 0.1.18 - 2027-01-01
 
 Drawing the HTML pages takes less memory and time: sweeping the largest session measured (592 MB) peaks at 2.0 GB, was 2.6 GB, and takes 53 seconds, was 71. The pages are the same, so nothing is redrawn.
