@@ -133,7 +133,9 @@ def shard_plan(
 ) -> dict[str, int]:
     """Deal every name in `files` to exactly one shard, 1..count.
 
-    Files in one `together` group travel as one unit. Units go largest first
+    Files in one `together` group travel as one unit, and groups go first, so the
+    heavy one is always in shard 1: the test runner gives that shard the memory it
+    needs. Then units go largest first
     (ties by name) to the shard with the least load so far (ties to the lowest
     number), so the deal depends only on its inputs."""
     present = set(files)
@@ -149,7 +151,7 @@ def shard_plan(
     def weight(unit: list[str]) -> float:
         return sum(seconds.get(name, UNKNOWN_FILE_SECONDS) for name in unit)
 
-    units.sort(key=lambda unit: (-weight(unit), unit[0]))
+    units.sort(key=lambda unit: (unit[0] not in grouped, -weight(unit), unit[0]))
     loads = [0.0] * count
     plan: dict[str, int] = {}
     for unit in units:

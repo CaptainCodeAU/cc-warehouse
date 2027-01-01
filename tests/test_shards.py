@@ -37,6 +37,9 @@ def test_files_named_together_share_a_shard() -> None:
         present = [name for name in group if name in plan]
         assert present, f"no file of {group} exists any more"
         assert len({plan[name] for name in present}) == 1, group
+    # However long other files take: only shard 1 is given the memory these need.
+    slow = {**seconds, "test_cli.py": 10_000.0}
+    assert {shard_plan(suite_files(), slow, together, 4)[name] for name in together[0]} == {1}
 
 
 def test_an_unknown_file_still_gets_a_shard() -> None:
