@@ -50,6 +50,7 @@ from cc_warehouse import (
     search,
     send,
     sending,
+    session_list,
     share,
     status,
     store,
@@ -88,6 +89,7 @@ _VERBS: tuple[tuple[str, str], ...] = (
     ("reconcile", "list sessions on record as permanently unrecoverable"),
     ("verify", "re-hash objects and cross-check the catalog"),
     ("archive", "build (or --verify) the archive-first tree at --to DIR"),
+    ("list", "write the list of session files the statistics page reads"),
     ("holds", "of `sha256 TAB path` lines on stdin, print those the archive holds"),
     ("intake", "on the server: take in what a machine sent (--at DIR)"),
     ("compare", "on the server: compare 2 archives and count the night"),
@@ -3204,6 +3206,29 @@ def _archive_verify(target: Path, zone: str) -> int:
     return 1 if problems else 0
 
 
+def _run_list() -> int:
+    """`ccw list` (#11540): one file at the top of the archive that names every session
+    file, its size and its time. For a timer, after the sweep: it takes no lock, says one
+    line, and a failure leaves the last list as it was, to grow old. Exit 1 when the
+    archive could not be listed or written, 2 when there is no proven archive."""
+    config = _load(())
+    root = config.archive_root
+    if root is None:
+        print("Error: list needs an archive (no [archive_root] is set)", file=sys.stderr)
+        return 2
+    problem = archive.root_problem(root, config.archive_timezone, warehouse_root=config.root)
+    if problem is not None:
+        print(f"Error: {problem}", file=sys.stderr)
+        return 2
+    try:
+        count = session_list.write(root, datetime.now(UTC))
+    except (OSError, ValueError) as exc:
+        print(f"list: not written, the last list stays: {exc}", file=sys.stderr)
+        return 1
+    print(f"list: {count} files in {root / session_list.FILE}")
+    return 0
+
+
 def _run_holds(args: Sequence[str]) -> int:
     """`ccw holds` (#11586): print back, unchanged, each `sha256 TAB path` line whose
     file and archived copy were both read just now and both match. Everything else
@@ -4078,6 +4103,10 @@ _VERB_OPTIONS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         # apply.
         True,
     ),
+    "list": (
+        (("(no options)", "looks through the archive, and writes one file at its top"),),
+        False,
+    ),
     "holds": (
         (
             ("(no options)", "reads each file and its archived copy in full; writes NOTHING"),
@@ -4301,6 +4330,7 @@ _WRITES: dict[str, Callable[[Sequence[str]], bool]] = {
     "sweep": lambda args: "--dry-run" not in args,
     "repair": lambda args: True,
     "archive": lambda args: "--verify" not in args,
+    "list": lambda args: True,
     "build": lambda args: True,
     "migrate": lambda args: True,
     "import": lambda args: "--dry-run" not in args,
@@ -4312,7 +4342,7 @@ _WRITES: dict[str, Callable[[Sequence[str]], bool]] = {
     "project": lambda args: bool(args) and args[0] in ("rename", "move", "merge"),
 }
 # A timer starts these, so they end well: a job that fails each night is soon not read.
-_JOBS = frozenset({"sweep", "repair", "archive"})
+_JOBS = frozenset({"sweep", "repair", "archive", "list"})
 # What a person could want done all the same, and where.
 _ON_THE_SERVER = frozenset({"relocate", "project"})
 
@@ -4399,6 +4429,8 @@ def _dispatch(argv: Sequence[str] | None = None) -> int:
         return _run_verify()
     if verb == "archive":
         return _run_archive(args)
+    if verb == "list":
+        return _run_list()
     if verb == "holds":
         return _run_holds(args)
     if verb == "intake":
