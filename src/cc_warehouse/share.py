@@ -298,6 +298,26 @@ def _scan_secrets(text: str, source: str) -> list[RedactionHit]:
     return findings
 
 
+# For text that is shown in place and not published: here a secret is taken out, where a
+# share stops. A whole private key goes, its body too, and so does one cut before its end.
+_KEY_BLOCK_RE = re.compile(
+    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----.*?"
+    r"(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\Z)",
+    re.DOTALL,
+)
+# A title is cut at a length, so its last word may be the start of a secret.
+_CUT_WORD_RE = re.compile(r"\S{12,}(?=\.\.\.\Z)")
+
+
+def mask_secrets(text: str) -> str:
+    """`text` with each secret-shaped string replaced. Known forms only."""
+    for pattern in (_KEY_BLOCK_RE, *(one for _name, one in _SECRET_RES), _CUT_WORD_RE):
+        text = pattern.sub(_TOKEN, text)
+    return _GENERIC_TOKEN_RE.sub(
+        lambda found: _TOKEN if _is_generic_secret(found[0]) else found[0], text
+    )
+
+
 def _index_html(entries: list[tuple[str, str]]) -> str:
     """A minimal self-contained index listing each shared session (multi-session gets
     one index, DESIGN section 9). Navigation only, not a second conversation renderer

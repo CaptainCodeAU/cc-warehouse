@@ -19,6 +19,7 @@ read keeps its rows and is named, at the update and under every search.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -33,7 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from cc_warehouse import archive, build, parallel, parser, store
+from cc_warehouse import archive, build, parallel, parser, share, store
 from cc_warehouse.config import Config, SearchRoot
 
 INDEX_NAME = "search.sqlite"
@@ -82,11 +83,14 @@ CREATE TABLE IF NOT EXISTS message (
     session_id INTEGER NOT NULL REFERENCES session(id)
 );
 CREATE INDEX IF NOT EXISTS idx_message_session ON message(session_id);
+"""
+_MSG_TABLE = """
 CREATE VIRTUAL TABLE IF NOT EXISTS msg USING fts5(
     text, role UNINDEXED, ts UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 """
+_SCHEMA += _MSG_TABLE
 
 _FOLDER_DAY_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-")
 _SNIPPET = "snippet(msg, 0, '[', ']', '...', 14)"
@@ -689,6 +693,8 @@ class Query:
     project: str | None = None
     include_hidden: bool = False
     limit: int = 20
+    # Secrets are taken out of what is shown: on for an answer that leaves the machine.
+    mask: bool = False
     # Whether a session's first timestamp is inside the --since/--until window.
     # The CLI passes its own `in_window` (R9: one window definition).
     keep: Callable[[str | None], bool] = lambda _first: True
@@ -806,6 +812,66 @@ def _phrases(query: Query) -> list[str]:
     return ['"' + w.replace('"', '""') + '"' for w in kept]
 
 
+# The ids are bound as one JSON list. The `+` keeps SQLite from running the whole search
+# again for each id, which made every result shown cost as much as the search itself.
+_AMONG = "IN (SELECT value FROM json_each(?))"
+
+
+def _best_messages(
+    conn: sqlite3.Connection, expression: str, sids: Sequence[int]
+) -> dict[int, int]:
+    """For each session, its message that answers `expression` best."""
+    rows = _run(
+        conn,
+        "SELECT m.session_id, msg.rank, msg.rowid FROM msg JOIN message m ON m.id = msg.rowid"
+        f" WHERE msg MATCH ? AND +m.session_id {_AMONG}",
+        [expression, json.dumps(list(sids))],
+    )
+    best: dict[int, tuple[float, int]] = {}
+    for row in rows:
+        sid = int(cast(int, row[0]))
+        this = (float(cast(float, row[1])), int(cast(int, row[2])))
+        if sid not in best or this < best[sid]:
+            best[sid] = this
+    return {sid: mid for sid, (_rank, mid) in best.items()}
+
+
+def _masked_snippet(text: str, expression: str) -> str | None:
+    """The snippet of `text` with its secrets taken out, or None when it holds none.
+
+    The whole message is looked at, never the snippet: a secret cut by the snippet's edge
+    no longer looks like one. The rest is cut by the same SQLite function as always."""
+    safe = share.mask_secrets(text)
+    if safe == text:
+        return None
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(_MSG_TABLE)
+        conn.execute("INSERT INTO msg (text) VALUES (?)", (safe,))
+        row = conn.execute(f"SELECT {_SNIPPET} FROM msg WHERE msg MATCH ?", (expression,))
+        found = row.fetchone()
+    return str(found[0]) if found else "(what matched is a secret, and is not shown)"
+
+
+def _snippets(
+    conn: sqlite3.Connection, expression: str, ids: Sequence[int], *, mask: bool
+) -> dict[int, str]:
+    """The snippet of each message in `ids`."""
+    among = json.dumps(list(ids))
+    rows = _run(
+        conn,
+        f"SELECT msg.rowid, {_SNIPPET} FROM msg WHERE msg MATCH ? AND +msg.rowid {_AMONG}",
+        [expression, among],
+    )
+    found = {int(cast(int, row[0])): str(row[1]) for row in rows}
+    if mask:
+        for mid in found:
+            text = conn.execute("SELECT text FROM msg WHERE rowid = ?", (mid,)).fetchone()[0]
+            safe = _masked_snippet(str(text), expression)
+            if safe is not None:
+                found[mid] = safe
+    return {mid: _clean(text) for mid, text in found.items()}
+
+
 def find_sessions(conn: sqlite3.Connection, query: Query) -> tuple[list[SessionHit], int]:
     """Session-level hits, best first, and how many sessions matched in all.
 
@@ -847,27 +913,25 @@ def find_sessions(conn: sqlite3.Connection, query: Query) -> tuple[list[SessionH
         ),
     )
     snippet_expression = " OR ".join(expressions)
+    shown = ranked[: query.limit]
+    best = _best_messages(conn, snippet_expression, [sid for _rank, sid, _count in shown])
+    snippets = _snippets(conn, snippet_expression, list(best.values()), mask=query.mask)
     hits: list[SessionHit] = []
-    for _rank, sid, count in ranked[: query.limit]:
+    for _rank, sid, count in shown:
         meta = conn.execute(
             "SELECT machine, label, day, key, title, hidden FROM session WHERE id = ?", (sid,)
         ).fetchone()
-        snippet_row = _run(
-            conn,
-            f"SELECT {_SNIPPET} FROM msg WHERE msg MATCH ?"
-            " AND rowid IN (SELECT id FROM message WHERE session_id = ?) ORDER BY rank LIMIT 1",
-            [snippet_expression, sid],
-        )
+        title = cast(str | None, meta[4])
         hits.append(
             SessionHit(
                 machine=str(meta[0]),
                 label=str(meta[1]),
                 day=cast(str | None, meta[2]),
                 key=str(meta[3]),
-                title=cast(str | None, meta[4]),
+                title=share.mask_secrets(title) if query.mask and title else title,
                 hidden=bool(meta[5]),
                 matches=count,
-                snippet=_clean(snippet_row[0][0]) if snippet_row else "",
+                snippet=snippets.get(best.get(sid, -1), ""),
             )
         )
     return hits, len(ranked)
@@ -879,13 +943,16 @@ def find_messages(conn: sqlite3.Connection, query: Query) -> tuple[list[MessageH
     where, params = _filters(query)
     rows = _run(
         conn,
-        f"SELECT s.machine, s.label, s.day, s.key, s.hidden, msg.role, msg.ts, {_SNIPPET},"
-        " s.first_ts FROM msg JOIN message m ON m.id = msg.rowid"
+        "SELECT s.machine, s.label, s.day, s.key, s.hidden, msg.role, msg.ts,"
+        " msg.rowid, s.first_ts FROM msg JOIN message m ON m.id = msg.rowid"
         f" JOIN session s ON s.id = m.session_id WHERE msg MATCH ?{where}"
         " AND msg.role != 'title' ORDER BY msg.rank",
         [expression, *params],
     )
     rows = [r for r in rows if query.keep(cast(str | None, r[8]))]
+    shown = rows[: query.limit]
+    ids = [int(cast(int, r[7])) for r in shown]
+    snippets = _snippets(conn, expression, ids, mask=query.mask)
     hits = [
         MessageHit(
             machine=str(r[0]),
@@ -895,9 +962,9 @@ def find_messages(conn: sqlite3.Connection, query: Query) -> tuple[list[MessageH
             hidden=bool(r[4]),
             role=str(r[5]),
             ts=str(r[6]),
-            snippet=_clean(r[7]),
+            snippet=snippets[mid],
         )
-        for r in rows[: query.limit]
+        for r, mid in zip(shown, ids, strict=True)
     ]
     return hits, len(rows)
 
